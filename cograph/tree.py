@@ -96,6 +96,31 @@ def _wrapper_flags(compiler):
     die("cannot expand compiler wrapper %s (tried --showme:compile, -compile_info, -show)" % compiler)
 
 
+_GCC_DIRS = {}
+
+
+def _gcc_install_dir(compiler):
+    """GCC installation the build compiler (or the GCC behind a wrapper) uses, so libclang reads the same
+    C++ standard library headers; None for non-GCC compilers."""
+    if compiler not in _GCC_DIRS:
+        rc, ver, _ = run([compiler, "--version"])
+        d = None
+        if rc == 0 and "Free Software Foundation" in ver:
+            rc, out, _ = run([compiler, "-print-libgcc-file-name"])
+            cand = os.path.dirname(out.strip()) if rc == 0 else ""
+            if cand and os.path.isdir(cand):
+                d = os.path.realpath(cand)
+        _GCC_DIRS[compiler] = d
+    return _GCC_DIRS[compiler]
+
+
+def _toolchain(prof, argv0, comp):
+    if not prof.get("gcc_install_dir", True) or comp in DEVICE_WRAPPERS:
+        return []
+    d = _gcc_install_dir(argv0)
+    return ["--gcc-install-dir=" + d] if d else []
+
+
 def _filter(args, cwd, drop_res, darwin=None):
     darwin = sys.platform == "darwin" if darwin is None else darwin
     out, i = [], 0
@@ -233,7 +258,8 @@ def make_dryrun(prof, tree):
             if comp not in wrap_cache:
                 wrap_cache[comp] = _wrapper_flags(argv[0])
             extra = wrap_cache[comp]
-        entries.append((rel, _lang(path, comp) + _filter(argv[1:], mdir, drop_res) + extra, "ok"))
+        entries.append((rel, _lang(path, comp) + _filter(argv[1:], mdir, drop_res) + extra +
+                        _toolchain(prof, argv[0], comp), "ok"))
     if not entries:
         die("make dry run printed no compile lines in %s (is the Makefile target right? make_args=%s)"
             % (prof["make_dir"], prof["make_args"]))
@@ -279,7 +305,7 @@ def cmake_entries(prof, tree):
         seen.add(rel)
         argv = e.get("arguments") or shlex.split(e["command"])
         comp = os.path.basename(argv[0])
-        args = _retarget(_filter(argv[1:], cwd, drop_res), prof["repo"], tree)
+        args = _retarget(_filter(argv[1:], cwd, drop_res), prof["repo"], tree) + _toolchain(prof, argv[0], comp)
         entries.append((rel, _lang(f, comp) + args, "ok"))
     if not entries:
         die("no compile entries under the repo in %s" % path)

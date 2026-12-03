@@ -33,6 +33,7 @@ MUTATIONS = [
     ("cograph/tree.py", 'args = _retarget(_filter(argv[1:], cwd, drop_res), prof["repo"], tree)',
      'args = _filter(argv[1:], cwd, drop_res)', "cmake_snapshot_headers"),
     ("cograph/tree.py", 'if a in ("-Xpreprocessor", "-Xclang") and i + 1 < len(args):', "if False:", "xpreprocessor_openmp"),
+    ("cograph/tree.py", 'return ["--gcc-install-dir=" + d] if d else []', "return []", "gcc_install_dir"),
     ("cograph/tree.py", "    except OSError as exc:\n        die(\"cannot run", "    except ValueError as exc:\n        die(\"cannot run",
      "missing_program"),
     ("cograph/build.py", "ORDER BY t2.is_def DESC, t2.file != '' DESC, t2.file, t2.line LIMIT 1",
@@ -176,6 +177,17 @@ def run_suite(pkg, work):
              "a = T._filter(['-Xpreprocessor', '-fopenmp', '-O2', '-Xclang', '-mllvm'], '/', [], darwin=False); "
              "b = T._filter(['-fopenmp'], '/', [], darwin=True); c = T._filter(['-fopenmp'], '/', [], darwin=False); "
              "print(a, b, c); assert a == ['-Xpreprocessor', '-fopenmp'] and b == ['-Xclang', '-fopenmp'] and c == ['-fopenmp']")
+    try:
+        con = sqlite3.connect(os.path.join(work, "db", "a.sqlite"))
+        args = con.execute("SELECT args FROM tus WHERE tu='physics.cc'").fetchone()[0]
+        con.close()
+        gv = subprocess.Popen(["c++", "--version"], stdout=subprocess.PIPE, universal_newlines=True).communicate()[0]
+        is_gcc = "Free Software Foundation" in gv
+        ok = ("--gcc-install-dir=" in args) == is_gcc
+        msg = "gcc=%s args %s" % (is_gcc, args)
+    except Exception as exc:
+        ok, msg = False, repr(exc)
+    results["gcc_install_dir"] = (ok, "" if ok else msg)
     check("xpreprocessor_openmp", sh([sys.executable, "-c", probe], cwd=work, env=env), 0)
     check("missing_program", sh([sys.executable, "-c", "import cograph.tree as T; T.run(['__cograph_no_such_program__'])"],
                                 cwd=work, env=env), 2, [r"cannot run __cograph_no_such_program__"], [r"Traceback"])

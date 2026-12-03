@@ -54,6 +54,10 @@ A minimal Slurm job:
 - **The systype is passed in make's environment**, never on the make command line (a command-line variable
   overrides the Makefile's own assignments, e.g. one that adds quotes). A profile without a systype removes
   any systype variable from the environment, so the caller's shell cannot change the graph.
+- **C++ standard library headers come from the build compiler.** For a GCC compiler (also behind an MPI
+  wrapper) cograph passes `--gcc-install-dir` from `<compiler> -print-libgcc-file-name`, so libclang does not
+  fall back to an older system GCC (symptom: C++20 names such as `std::type_identity` unknown). Needs
+  libclang >= 16; `"gcc_install_dir": false` in the profile turns it off.
 - **An edge** is one (caller or accessor, target, role, file, line). A header line included by several
   translation units counts once.
 
