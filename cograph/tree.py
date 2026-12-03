@@ -131,6 +131,24 @@ def _lang(path, comp=""):
     return ["-x", "c++"]
 
 
+def _signature(text):
+    """Compile lines with source and object names removed: what a systype block decides."""
+    sig = set()
+    for argv in _compile_lines(text):
+        skip, toks = False, []
+        for t in argv:
+            if skip:
+                skip = False
+                continue
+            if t == "-o":
+                skip = True
+                continue
+            if not t.endswith(SRC_EXT):
+                toks.append(t)
+        sig.add(" ".join(toks))
+    return sig
+
+
 def _compile_lines(text):
     """Yield argv lists of commands in make -n output that compile one source file."""
     for raw in text.replace("\\\n", " ").splitlines():
@@ -150,6 +168,7 @@ def make_dryrun(prof, tree):
     """Compile entries [(rel_tu, front_end_args, status)] from the project's own Makefile."""
     mdir = os.path.join(tree, prof["make_dir"])
     cmd = ["make", "-n", "-B"] + list(prof["make_args"])
+    env = {}
     if prof.get("systype"):
         if prof["systype_check"]:
             texts = ""
@@ -160,13 +179,21 @@ def make_dryrun(prof, tree):
             if prof["systype"] not in texts:
                 die("systype %r appears in no Makefile* in %s: the dry run would use a default block"
                     % (prof["systype"], prof["make_dir"]))
-        cmd.append("%s=%s" % (prof["systype_var"], prof["systype"]))
+        env[prof["systype_var"]] = prof["systype"]
     # two passes: files a Makefile generates while it is parsed ($(shell ...)) are missing from make's
     # directory cache in the first pass, which can switch a pattern rule to a built-in one silently
-    run(cmd, cwd=mdir)
-    rc, out, err = run(cmd, cwd=mdir)
+    run(cmd, cwd=mdir, extra_env=env)
+    rc, out, err = run(cmd, cwd=mdir, extra_env=env)
     if rc:
         die("make dry run failed (exit %d) in %s:\n%s" % (rc, prof["make_dir"], "\n".join(err.splitlines()[-15:])))
+    if prof.get("systype") and prof["systype_check"]:
+        # the systype must select something: an unknown systype must give different compile lines
+        probe = dict(env)
+        probe[prof["systype_var"]] = "__cograph_no_such_systype__"
+        rc2, out2, _ = run(cmd, cwd=mdir, extra_env=probe)
+        if rc2 == 0 and _signature(out2) == _signature(out):
+            die("systype %r selects the same compile lines as an unknown systype: no systype block matched "
+                "(check its spelling and quoting against the Makefile)" % prof["systype"])
     drop_res = [re.compile(x) for x in prof["drop_flags"]]
     wrap_cache, entries, seen = {}, [], set()
     for argv in _compile_lines(out):

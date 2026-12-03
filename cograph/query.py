@@ -134,8 +134,9 @@ def cmd_callers(c, name, depth, direction="in"):
         if d >= depth:
             continue
         rows = c.conn.execute(
-            "SELECT e.%s, s.qname, e.role, e.file, e.line, e.tu FROM edges e JOIN symbols s ON s.usr = e.%s "
-            "WHERE e.%s = ? AND e.role IN ('CALL','DYNAMIC') ORDER BY e.file, e.line" % (col_other, col_other, col_self),
+            "SELECT e.%s, s.qname, e.role, e.file, e.line, MIN(e.tu) FROM edges e JOIN symbols s ON s.usr = e.%s "
+            "WHERE e.%s = ? AND e.role IN ('CALL','DYNAMIC') GROUP BY e.%s, e.role, e.file, e.line "
+            "ORDER BY e.file, e.line" % (col_other, col_other, col_self, col_other),
             (u,)).fetchall()
         for ou, q, role, f, ln, tu in rows:
             if d == 0:
@@ -241,9 +242,11 @@ def cmd_explain(c, name):
     c.done()
 
 
-def cmd_find(c, pattern):
+def cmd_find(c, pattern, kinds=None):
     rows = c.conn.execute("SELECT qname, kind, file, line FROM symbols WHERE file != '' AND (qname LIKE ? OR name LIKE ?) "
                           "ORDER BY length(qname), qname", ("%" + pattern + "%",) * 2).fetchall()
+    if kinds:
+        rows = [r for r in rows if r[1] in kinds]
     c.verdict("find %r: %d symbols" % (pattern, len(rows)) if rows else "find %r: none; %s" % (pattern, c.absence()))
     for q, k, f, ln in rows:
         c.hit("  %-6s %s  %s:%d" % (k, q, f, ln), qname=q, kind=k, file=f, line=ln)

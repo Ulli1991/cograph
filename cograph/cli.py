@@ -47,7 +47,8 @@ def main(argv=None):
     q("fields", "functions reading/writing a field or global", "symbol",
       writes_only=dict(action="store_true"))
     q("explain", "callers, callees, writes and reads of a symbol; members of a type", "symbol")
-    q("find", "symbols whose name contains PATTERN", "pattern")
+    q("find", "symbols whose name contains PATTERN", "pattern",
+      kind=dict(action="append", help="only these kinds (fn, method, static_method, field, var, struct, class, ...)"))
     q("outline", "symbols defined in FILE under the active configuration", "file")
     q("stats", "edge counts, partial and not-indexed TUs")
     d = q("diff", "functions and field writers present in only one of two databases", "other")
@@ -81,7 +82,7 @@ def main(argv=None):
     elif args.cmd == "explain":
         Q.cmd_explain(c, args.symbol)
     elif args.cmd == "find":
-        Q.cmd_find(c, args.pattern)
+        Q.cmd_find(c, args.pattern, set(args.kind) if args.kind else None)
     elif args.cmd == "outline":
         Q.cmd_outline(c, args.file)
     elif args.cmd == "stats":

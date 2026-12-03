@@ -24,10 +24,13 @@ MUTATIONS = [
     ("cograph/clangidx.py", "if bits & ROLE_WRITE:", "if False:", "field_writer"),
     ("cograph/build.py", "and not any(changed(p) for p in deps[rel])", "", "header_refresh"),
     ("cograph/build.py", 'norm = [a.replace(tree, "$TREE") for a in args]', "norm = list(args)", "one_tu_refresh"),
+    ("cograph/tree.py", ('        env[prof["systype_var"]] = prof["systype"]\n', 'if prof.get("systype") and prof["systype_check"]:'),
+     ('        cmd.append("%s=%s" % (prof["systype_var"], prof["systype"]))\n', "if False:"), "build_a"),
+    ("cograph/tree.py", "if rc2 == 0 and _signature(out2) == _signature(out):", "if False:", "systype_no_block"),
     ("cograph/tree.py", "if prof[\"systype\"] not in texts:", "if False:", "bad_systype"),
     ("cograph/query.py", "if len(by_q) > 1:", "if False:", "ambiguous"),
     ("cograph/query.py", "return \"absence is not proof", "return \"(", "absence"),
-    ("cograph/tree.py", "    run(cmd, cwd=mdir)\n    rc, out, err", "    rc, out, err", "build_a"),
+    ("cograph/tree.py", "    run(cmd, cwd=mdir, extra_env=env)\n    rc, out, err", "    rc, out, err", "build_a"),
 ]
 
 
@@ -55,6 +58,7 @@ def setup(work):
         "a": dict(base),
         "b": dict(base, copy_in={"tree:Config_b.sh": "Config.sh"}),
         "badsys": dict(base, systype="Nope_CPU"),
+        "noblock": dict(base, systype="Demo_ARM"),
         "gpu": dict(base, systype="Demo_GPU"),
         "strict": dict(base, local_build_ok=False),
         "badmake": dict(base, make_args=["no_such_target"]),
@@ -118,10 +122,12 @@ def run_suite(pkg, work):
     sh(["git", "commit", "-qam", "touch main.cc"], cwd=repo, env=genv)
     check("one_tu_refresh", cg("refresh", "-p", "a"), 0, [r"re-indexed=1"])
     check("build_b", cg("build", "-p", "b"), 0, [r"TUs=3"])
+    check("find_kind", cg("find", "-p", "a", "run", "--kind", "fn"), 0, [r"find 'run': 2 symbols"])
     check("diff", cg("diff", "-p", "a", "b"), 0,
           [r"functions A-only 0 B-only 1", r"fn\s+B only\s+extra_write\s+extra\.cc:2",
            r"write B only\s+Particle::energy <- extra_write"])
     check("bad_systype", cg("build", "-p", "badsys"), 2, [r"appears in no Makefile"])
+    check("systype_no_block", cg("build", "-p", "noblock"), 2, [r"no systype block matched"])
     check("device_host", cg("build", "-p", "gpu"), 0, [r"TUs=2 re-indexed=2", r"skipped=0"])
     check("strict_host", cg("build", "-p", "strict"), 2, [r"only inside a Slurm job"])
     check("make_fail", cg("build", "-p", "badmake"), 2, [r"make dry run failed"])
