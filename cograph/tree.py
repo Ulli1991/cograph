@@ -11,6 +11,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 
 from .guard import clean_env, die
 
@@ -24,8 +25,11 @@ TAKES_ARG = {"-I", "-D", "-U", "-isystem", "-iquote", "-idirafter", "-include", 
 
 
 def run(cmd, cwd=None, extra_env=None):
-    p = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                         env=clean_env(extra_env), universal_newlines=True)
+    try:
+        p = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             env=clean_env(extra_env), universal_newlines=True)
+    except OSError as exc:
+        die("cannot run %s: %s (is the build environment loaded, e.g. compiler/MPI modules?)" % (cmd[0], exc))
     out, err = p.communicate()
     return p.returncode, out, err
 
@@ -92,12 +96,23 @@ def _wrapper_flags(compiler):
     die("cannot expand compiler wrapper %s (tried --showme:compile, -compile_info, -show)" % compiler)
 
 
-def _filter(args, cwd, drop_res):
+def _filter(args, cwd, drop_res, darwin=None):
+    darwin = sys.platform == "darwin" if darwin is None else darwin
     out, i = [], 0
     while i < len(args):
         a = args[i]
         if any(r.search(a) for r in drop_res):
             i += 1 + (1 if a in TAKES_ARG else 0)
+            continue
+        if a in ("-Xpreprocessor", "-Xclang") and i + 1 < len(args):
+            val = args[i + 1]
+            if val in KEEP_EXACT or val.startswith(KEEP_PREFIX):
+                out += [a, val]
+            i += 2
+            continue
+        if a == "-fopenmp" and darwin:
+            out += ["-Xclang", "-fopenmp"]
+            i += 1
             continue
         if a in TAKES_ARG and i + 1 < len(args):
             val = args[i + 1]
@@ -225,6 +240,20 @@ def make_dryrun(prof, tree):
     return entries
 
 
+def _retarget(args, repo, tree):
+    """Paths into the live checkout point into the snapshot instead (headers must come from the indexed commit)."""
+    repo, tree = repo.rstrip(os.sep), tree.rstrip(os.sep)
+    out = []
+    for a in args:
+        for flag in ("", "-I", "-isystem", "-iquote", "-idirafter", "-include"):
+            p = a[len(flag):]
+            if a.startswith(flag) and (p == repo or p.startswith(repo + os.sep)):
+                a = flag + tree + p[len(repo):]
+                break
+        out.append(a)
+    return out
+
+
 def cmake_entries(prof, tree):
     """Compile entries from a CMake compile_commands.json whose paths point into the snapshot or the repo."""
     path = os.path.expanduser(prof["compile_commands"])
@@ -250,7 +279,8 @@ def cmake_entries(prof, tree):
         seen.add(rel)
         argv = e.get("arguments") or shlex.split(e["command"])
         comp = os.path.basename(argv[0])
-        entries.append((rel, _lang(f, comp) + _filter(argv[1:], cwd, drop_res), "ok"))
+        args = _retarget(_filter(argv[1:], cwd, drop_res), prof["repo"], tree)
+        entries.append((rel, _lang(f, comp) + args, "ok"))
     if not entries:
         die("no compile entries under the repo in %s" % path)
     return entries

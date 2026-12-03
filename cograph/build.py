@@ -39,6 +39,7 @@ CREATE INDEX IF NOT EXISTS i_edge_src ON edges(src, role);
 CREATE INDEX IF NOT EXISTS i_edge_dst ON edges(dst, role);
 CREATE INDEX IF NOT EXISTS i_edge_tu ON edges(tu);
 CREATE INDEX IF NOT EXISTS i_tusym_tu ON tu_symbols(tu);
+CREATE INDEX IF NOT EXISTS i_tusym_usr ON tu_symbols(usr);
 """
 
 
@@ -46,6 +47,15 @@ def _args_hash(args, tree):
     """Hash of the front-end arguments with the snapshot path replaced, so it is commit-independent."""
     norm = [a.replace(tree, "$TREE") for a in args]
     return hashlib.sha1("\x00".join(norm).encode("utf-8")).hexdigest()[:16]
+
+
+def rebuild_symbols(conn):
+    """One row per USR (no window functions, so SQLite < 3.25 gives the same answer)."""
+    conn.execute("DELETE FROM symbols")
+    conn.execute("""INSERT INTO symbols
+        SELECT t.usr, t.name, t.qname, t.kind, t.file, t.line, t.is_def FROM tu_symbols t
+        WHERE t.rowid = (SELECT t2.rowid FROM tu_symbols t2 WHERE t2.usr = t.usr
+                         ORDER BY t2.is_def DESC, t2.file != '' DESC, t2.file, t2.line LIMIT 1)""")
 
 
 def build(prof, ref, jobs=None, full=False):
@@ -154,13 +164,7 @@ def build(prof, ref, jobs=None, full=False):
         full_p = os.path.join(tree, p)
         if os.path.isfile(full_p):
             conn.execute("INSERT INTO files VALUES (?,?)", (p, new_hash_cache.get(p) or sha1_file(full_p)))
-    conn.execute("DELETE FROM symbols")
-    conn.execute("""INSERT INTO symbols
-        SELECT usr, name, qname, kind, file, line, is_def FROM (
-          SELECT usr, name, qname, kind, file, line, is_def,
-                 ROW_NUMBER() OVER (PARTITION BY usr ORDER BY is_def DESC, file != '' DESC, file, line) AS rk
-          FROM tu_symbols) WHERE rk = 1""" if sqlite3.sqlite_version_info >= (3, 25) else """INSERT INTO symbols
-        SELECT usr, name, qname, kind, file, line, MAX(is_def) FROM tu_symbols GROUP BY usr""")
+    rebuild_symbols(conn)
 
     meta = {
         "status": "complete", "profile": prof["name"], "repo_name": os.path.basename(prof["repo"]),

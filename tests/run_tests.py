@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 
@@ -29,6 +30,13 @@ MUTATIONS = [
     ("cograph/tree.py", "if rc2 == 0 and _signature(out2) == _signature(out):", "if False:", "systype_no_block"),
     ("cograph/query.py", 'partial=%d/%d%s"', '%d/%d%s"', "short_header"),
     ("cograph/tree.py", 'env = {prof["systype_var"]: None}', "env = {}", "shell_systype_ignored"),
+    ("cograph/tree.py", 'args = _retarget(_filter(argv[1:], cwd, drop_res), prof["repo"], tree)',
+     'args = _filter(argv[1:], cwd, drop_res)', "cmake_snapshot_headers"),
+    ("cograph/tree.py", 'if a in ("-Xpreprocessor", "-Xclang") and i + 1 < len(args):', "if False:", "xpreprocessor_openmp"),
+    ("cograph/tree.py", "    except OSError as exc:\n        die(\"cannot run", "    except ValueError as exc:\n        die(\"cannot run",
+     "missing_program"),
+    ("cograph/build.py", "ORDER BY t2.is_def DESC, t2.file != '' DESC, t2.file, t2.line LIMIT 1",
+     "ORDER BY t2.is_def DESC, t2.file, t2.line LIMIT 1", "symbol_choice"),
     ("cograph/tree.py", "if prof[\"systype\"] not in texts:", "if False:", "bad_systype"),
     ("cograph/query.py", "if len(by_q) > 1:", "if False:", "ambiguous"),
     ("cograph/query.py", "return \"absence is not proof", "return \"(", "absence"),
@@ -67,6 +75,16 @@ def setup(work):
         "strict": dict(base, local_build_ok=False),
         "badmake": dict(base, make_args=["no_such_target"]),
     }
+    # CMake-style profile: compile_commands.json pointing into the LIVE checkout, header in another directory
+    cc_dir = os.path.join(work, "cmake")
+    os.makedirs(cc_dir)
+    with open(os.path.join(cc_dir, "demo_config.h"), "w") as fh:
+        fh.write("#define FEATURE_A\n#define VALUE 3\n")
+    with open(os.path.join(cc_dir, "compile_commands.json"), "w") as fh:
+        json.dump([{"directory": repo, "file": f, "arguments": ["c++", "-std=c++17", "-I" + os.path.join(repo, "include"),
+                                                                 "-c", f, "-o", f + ".o"]} for f in ("main.cc", "physics.cc")], fh)
+    profiles["cmake"] = dict(base, systype=None, compile_commands=cc_dir,
+                             copy_in={os.path.join(cc_dir, "demo_config.h"): "demo_config.h"})
     cfg = os.path.join(work, "config.json")
     with open(cfg, "w") as fh:
         json.dump({"profiles": profiles}, fh, indent=1)
@@ -143,6 +161,31 @@ def run_suite(pkg, work):
     except OSError as exc:
         ok, out = False, "%s\n%s" % (exc, out)
     results["shell_systype_ignored"] = (ok, "" if ok else out[-1500:])
+    check("cmake_build", cg("build", "-p", "cmake"), 0, [r"BUILD OK"])
+    try:
+        con = sqlite3.connect(os.path.join(work, "db", "cmake.sqlite"))
+        deps = {r[0] for r in con.execute("SELECT path FROM tu_deps WHERE tu='physics.cc'")}
+        args = con.execute("SELECT args FROM tus WHERE tu='physics.cc'").fetchone()[0]
+        con.close()
+        ok = "include/data.h" in deps and repo + os.sep not in args
+        msg = "deps %s args %s" % (sorted(deps), args)
+    except Exception as exc:
+        ok, msg = False, repr(exc)
+    results["cmake_snapshot_headers"] = (ok, "" if ok else msg)
+    probe = ("import cograph.tree as T; "
+             "a = T._filter(['-Xpreprocessor', '-fopenmp', '-O2', '-Xclang', '-mllvm'], '/', [], darwin=False); "
+             "b = T._filter(['-fopenmp'], '/', [], darwin=True); c = T._filter(['-fopenmp'], '/', [], darwin=False); "
+             "print(a, b, c); assert a == ['-Xpreprocessor', '-fopenmp'] and b == ['-Xclang', '-fopenmp'] and c == ['-fopenmp']")
+    check("xpreprocessor_openmp", sh([sys.executable, "-c", probe], cwd=work, env=env), 0)
+    check("missing_program", sh([sys.executable, "-c", "import cograph.tree as T; T.run(['__cograph_no_such_program__'])"],
+                                cwd=work, env=env), 2, [r"cannot run __cograph_no_such_program__"], [r"Traceback"])
+    probe = ("import sqlite3, cograph.build as B; c = sqlite3.connect(':memory:'); c.executescript(B.SCHEMA); "
+             "c.executemany('INSERT INTO tu_symbols VALUES (?,?,?,?,?,?,?,?)', ["
+             "('z.cc','u1','f','f','fn','',0,0), ('a.cc','u1','f','f','fn','inc/f.h',4,0), "
+             "('m.cc','u2','g','g','fn','inc/g.h',2,0), ('n.cc','u2','g','g','fn','g.cc',7,1)]); "
+             "B.rebuild_symbols(c); r = sorted(c.execute('SELECT usr, file, line, is_def FROM symbols')); print(r); "
+             "assert r == [('u1','inc/f.h',4,0), ('u2','g.cc',7,1)]")
+    check("symbol_choice", sh([sys.executable, "-c", probe], cwd=work, env=env), 0)
     check("diff_grouped", cg("diff", "-p", "a", "b"), 0, [r"fn\s+B only\s+\./\s+1\n"])
     check("diff_only", cg("diff", "-p", "a", "b", "--list", "--only", "extra"), 0,
           [r"--only 'extra' keeps 2 entries", r"fn\s+B only\s+extra_write"])
