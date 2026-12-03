@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""Known-answer tests on a synthetic fixture, then a mutation gate on cograph itself.
+
+Usage (needs libclang: profile-free, set LIBCLANG_PATH or have llvm-config/clang on PATH):
+    python3 tests/run_tests.py --work <scratch dir>
+Exit 0 only if every check passes on the real package AND every planted mutation makes a named check fail.
+"""
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PKG_ROOT = os.path.dirname(HERE)
+FIXTURE = os.path.join(HERE, "fixtures", "mini")
+
+# (file, old, new, check that must FAIL); old/new may be tuples for several edits in one file
+MUTATIONS = [
+    ("cograph/clangidx.py", ("        if parent:\n", "for _ in range(12):"),
+     ("        if False:\n", "for _ in range(0):"), "lambda_caller"),
+    ("cograph/clangidx.py", "if bits & ROLE_WRITE:", "if False:", "field_writer"),
+    ("cograph/build.py", "and not any(changed(p) for p in deps[rel])", "", "header_refresh"),
+    ("cograph/build.py", 'norm = [a.replace(tree, "$TREE") for a in args]', "norm = list(args)", "one_tu_refresh"),
+    ("cograph/tree.py", "if prof[\"systype\"] not in texts:", "if False:", "bad_systype"),
+    ("cograph/query.py", "if len(by_q) > 1:", "if False:", "ambiguous"),
+    ("cograph/query.py", "return \"absence is not proof", "return \"(", "absence"),
+    ("cograph/tree.py", "    run(cmd, cwd=mdir)\n    rc, out, err", "    rc, out, err", "build_a"),
+]
+
+
+def sh(cmd, cwd=None, env=None):
+    p = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         universal_newlines=True)
+    out = p.communicate()[0]
+    return p.returncode, out
+
+
+def setup(work):
+    if os.path.isdir(work):
+        shutil.rmtree(work)
+    repo = os.path.join(work, "repo")
+    shutil.copytree(FIXTURE, repo)
+    genv = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t",
+                GIT_COMMITTER_EMAIL="t@t")
+    for c in (["git", "init", "-q"], ["git", "add", "-A"], ["git", "commit", "-qm", "fixture"]):
+        sh(c, cwd=repo, env=genv)
+    base = {"repo": repo, "db_dir": os.path.join(work, "db"), "stage_dir": os.path.join(work, "stage"),
+            "ref": "HEAD", "local_build_ok": True, "systype": "Demo_CPU", "jobs": 2,
+            "copy_in": {"tree:Config.sh": "Config.sh"}}
+    profiles = {
+        "a": dict(base),
+        "b": dict(base, copy_in={"tree:Config_b.sh": "Config.sh"}),
+        "badsys": dict(base, systype="Nope_CPU"),
+        "gpu": dict(base, systype="Demo_GPU"),
+        "strict": dict(base, local_build_ok=False),
+        "badmake": dict(base, make_args=["no_such_target"]),
+    }
+    cfg = os.path.join(work, "config.json")
+    with open(cfg, "w") as fh:
+        json.dump({"profiles": profiles}, fh, indent=1)
+    return repo, cfg, genv
+
+
+def run_suite(pkg, work):
+    repo, cfg, genv = setup(work)
+    env = dict(os.environ, COGRAPH_CONFIG=cfg, PYTHONPATH=pkg)
+    env.pop("SLURM_JOB_ID", None)
+
+    def cg(*a):
+        return sh([sys.executable, "-m", "cograph"] + list(a), cwd=work, env=env)
+
+    results = {}
+
+    def check(name, rc_out, rc=0, has=(), lacks=()):
+        code, out = rc_out
+        ok = code == rc and all(re.search(h, out) for h in has) and not any(re.search(l, out) for l in lacks)
+        results[name] = (ok, "" if ok else "exit %d (want %d)\n%s" % (code, rc, out[-1500:]))
+
+    check("build_a", cg("build", "-p", "a"), 0, [r"BUILD OK", r"TUs=2 re-indexed=2", r"skipped=0"])
+    check("lambda_caller", cg("callers", "-p", "a", "kernel"), 0, [r"1 direct", r"<- kick\s+physics\.cc:5"])
+    check("field_writer", cg("fields", "-p", "a", "Particle::vel", "--writes-only"), 0, [r"WRITE\s+kick\s+physics\.cc:5"])
+    check("dead_branch", cg("fields", "-p", "a", "Particle::energy", "--writes-only"), 0,
+          [r"WRITE\s+drift\s+physics\.cc:9"], [r"extra_write"])
+    check("absence", cg("fields", "-p", "a", "Particle::mass", "--writes-only"), 0,
+          [r"none found; absence is not proof: 0 of 2 TUs"])
+    check("ambiguous", cg("callers", "-p", "a", "run"), 3, [r"AMBIGUOUS", r"legacy::run", r"\n  run \[fn\]"])
+    check("qualified", cg("callers", "-p", "a", "legacy::run"), 0, [r"<- run\s+main\.cc:4"])
+    check("path", cg("path", "-p", "a", "main", "drift"), 0, [r"2 call hops", r"main -> run", r"run -> drift"])
+    check("dynamic", cg("callers", "-p", "a", "Base::step"), 0, [r"<- run\s+main\.cc:4 \(dynamic\)"])
+    check("outline_inactive", cg("outline", "-p", "a", "extra.cc"), 0, [r"no symbols"])
+    code, out = cg("callers", "-p", "a", "kernel", "--json")
+    try:
+        j = json.loads(out)
+        ok = j["verdict"].startswith("callers of kernel") and j["hits"][0]["qname"] == "kick" and bool(j["meta"]["hash"])
+    except Exception as exc:
+        ok, out = False, "%s\n%s" % (exc, out)
+    results["json_sidecar"] = (ok, "" if ok else out)
+    check("refresh_noop", cg("refresh", "-p", "a"), 0, [r"re-indexed=0"])
+    with open(os.path.join(repo, "include", "data.h"), "a") as fh:
+        fh.write("inline void cool(int i) { P[i].energy *= 0.5; }\n")
+    sh(["git", "commit", "-qam", "header change"], cwd=repo, env=genv)
+    check("stale_header", cg("stats", "-p", "a"), 0, [r"STALE\(HEAD now"])
+    check("header_refresh", cg("refresh", "-p", "a"), 0, [r"re-indexed=2"])
+    check("header_edge", cg("fields", "-p", "a", "Particle::energy", "--writes-only"), 0,
+          [r"WRITE\s+cool\s+include/data\.h:10"])
+    with open(os.path.join(repo, "main.cc"), "a") as fh:
+        fh.write("// comment only\n")
+    sh(["git", "commit", "-qam", "touch main.cc"], cwd=repo, env=genv)
+    check("one_tu_refresh", cg("refresh", "-p", "a"), 0, [r"re-indexed=1"])
+    check("build_b", cg("build", "-p", "b"), 0, [r"TUs=3"])
+    check("diff", cg("diff", "-p", "a", "b"), 0,
+          [r"functions A-only 0 B-only 1", r"fn\s+B only\s+extra_write\s+extra\.cc:2",
+           r"write B only\s+Particle::energy <- extra_write"])
+    check("bad_systype", cg("build", "-p", "badsys"), 2, [r"appears in no Makefile"])
+    check("device_host", cg("build", "-p", "gpu"), 0, [r"TUs=2 re-indexed=2", r"skipped=0"])
+    check("strict_host", cg("build", "-p", "strict"), 2, [r"only inside a Slurm job"])
+    check("make_fail", cg("build", "-p", "badmake"), 2, [r"make dry run failed"])
+    code, out = sh(["git", "status", "--porcelain", "--ignored"], cwd=repo)
+    results["tree_unchanged"] = (code == 0 and out.strip() == "", out)
+    check("model_keys_blanked", sh([sys.executable, "-c",
+                                    "import os,cograph.guard as g; g.scrub_own_env(); "
+                                    "print(sorted(k for k in os.environ if 'API_KEY' in k), os.environ['GRAPHIFY_BACKEND'])"],
+                                   cwd=work, env=dict(env, ANTHROPIC_API_KEY="x", OPENAI_API_KEY="y")), 0, [r"^\[\] none"])
+    return results
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--work", required=True)
+    args = ap.parse_args()
+    work = os.path.abspath(args.work)
+    res = run_suite(PKG_ROOT, os.path.join(work, "real"))
+    bad = [k for k, (ok, _) in res.items() if not ok]
+    for k, (ok, why) in res.items():
+        print("%-20s %s" % (k, "PASS" if ok else "FAIL"))
+        if not ok:
+            print("    " + why.replace("\n", "\n    "))
+    gate_ok = True
+    for i, (f, old, new, must_fail) in enumerate(MUTATIONS):
+        if not res.get(must_fail, (False,))[0]:
+            print("MUTATION %d: check %s does not pass on the real package, so the gate proves nothing" % (i, must_fail))
+            gate_ok = False
+            continue
+        mdir = os.path.join(work, "mut%d" % i)
+        if os.path.isdir(mdir):
+            shutil.rmtree(mdir)
+        shutil.copytree(os.path.join(PKG_ROOT, "cograph"), os.path.join(mdir, "pkg", "cograph"))
+        path = os.path.join(mdir, "pkg", f)
+        src = open(path).read()
+        olds, news = (old, new) if isinstance(old, tuple) else ((old,), (new,))
+        bad_pat = [o for o in olds if src.count(o) != 1]
+        if bad_pat:
+            print("MUTATION %d %s: pattern %r not found exactly once" % (i, f, bad_pat[0][:40]))
+            gate_ok = False
+            continue
+        for o, n_ in zip(olds, news):
+            src = src.replace(o, n_)
+        open(path, "w").write(src)
+        old = olds[-1]
+        mres = run_suite(os.path.join(mdir, "pkg"), os.path.join(mdir, "run"))
+        caught = not mres[must_fail][0]
+        gate_ok &= caught
+        print("MUTATION %d %-28s -> %-16s %s" % (i, old[:28], must_fail, "caught" if caught else "NOT CAUGHT"))
+    verdict = not bad and gate_ok
+    print("VERDICT %s: %d/%d checks pass, mutation gate %s" % (
+        "PASS" if verdict else "FAIL", len(res) - len(bad), len(res), "ok" if gate_ok else "FAILED"))
+    sys.exit(0 if verdict else 1)
+
+
+if __name__ == "__main__":
+    main()

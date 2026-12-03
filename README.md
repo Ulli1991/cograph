@@ -1,0 +1,61 @@
+# cograph
+
+Compiler-accurate code graphs for large C/C++ (and Kokkos) codes, built with libclang under the
+project's real build configuration and queried from SQLite in milliseconds.
+
+- **What is compiled is what is indexed.** The graph is built from a `git archive` snapshot of one commit,
+  with your Config and systype files copied in; the project's own Makefile runs in dry-run mode there and
+  its real compile lines are used. Inactive `#ifdef` branches and files the configuration does not compile
+  are not in the graph. CMake projects use `compile_commands.json`.
+- **Nothing is written to your source tree**, and no step can call a language model (API-key variables
+  are removed from every subprocess).
+- **Edges:** CALL, DYNAMIC (virtual call), READ, WRITE, ADDR on fields and globals. Calls inside lambdas
+  (e.g. `Kokkos::parallel_for` bodies) are attributed to the enclosing function.
+- **Honest output:** every query starts with the commit, configuration and build date (and `STALE` if the
+  branch has moved), then one verdict line, then one line per hit with `file:line`. Hits from translation
+  units that parsed with errors are marked `[partial]`; an empty answer says how many units were partial or
+  not indexed, because a missing edge is not proof. Ambiguous names list the candidates instead of picking one.
+- **Incremental and safe:** `refresh` re-indexes a unit when its compile line or any file it includes
+  changed. Builds write a copy under a lock and swap it in when complete; queries open the database
+  read-only.
+
+Python 3.6+, standard library only. Needs libclang (any recent LLVM; `module load clang` on clusters,
+`xcrun --find clang` → `../lib/libclang.dylib` on macOS).
+
+## Quick start
+
+1. Copy `examples/config.example.json` to `~/.config/cograph/config.json` (or point `COGRAPH_CONFIG` at it)
+   and describe your checkout as a profile. The file stays on your machine; nothing in it goes into this repo.
+2. Build (inside a batch job on clusters; set `"local_build_ok": true` on a workstation):
+
+       python3 -m cograph build -p mycode_cpu
+
+3. Query:
+
+       python3 -m cograph callers -p mycode_cpu some_function
+       python3 -m cograph fields  -p mycode_cpu MyStruct::some_field --writes-only
+
+Other queries: `callees`, `path SRC DST` (call edges only), `explain`, `find`, `outline FILE`, `stats`,
+`diff OTHER` (functions and field writers present in only one of two databases). All take `--max N` and
+`--json FILE` (full result as JSON).
+
+A minimal Slurm job:
+
+    #!/bin/bash
+    #SBATCH -n 1 -c 8 -t 00:15:00
+    module load clang
+    python3 -m cograph refresh -p mycode_cpu -j 8
+
+## Limits (v0.1)
+
+- Units compiled by device compiler wrappers (hipcc, nvcc) are listed as not indexed; index the CPU
+  build of the same sources.
+- Writes through macros that expand to atomic library calls are not yet WRITE edges on the target field.
+- A virtual call is an edge to the base declaration (marked dynamic), not to every override.
+
+## Tests
+
+    python3 tests/run_tests.py --work /scratch/dir
+
+Known-answer checks on a synthetic project, then a mutation gate: each planted break in cograph itself must
+make a named check fail.

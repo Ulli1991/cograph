@@ -1,0 +1,33 @@
+{
+  "defaults": {
+    "libclang": "/path/to/clang/lib/libclang.so",
+    "db_dir": "/scratch/you/cograph/db",
+    "stage_dir": "/scratch/you/cograph/stage",
+    "jobs": 8
+  },
+  "profiles": {
+    "mycode_cpu": {
+      "repo": "/path/to/your/checkout",
+      "ref": "origin/main",
+      "make_dir": "src",
+      "copy_in": {
+        "/path/to/your/Config.sh": "src/Config.sh",
+        "/path/to/your/Makefile.systype": "src/Makefile.systype"
+      },
+      "systype": "MyCluster_CPU",
+      "index_prefixes": ["src/"]
+    },
+    "laptop": {
+      "repo": "/Users/you/code/mycode",
+      "make_dir": "src",
+      "copy_in": {"tree:src/Template_Config.sh": "src/Config.sh"},
+      "db_dir": "/Users/you/.cograph/db",
+      "stage_dir": "/Users/you/.cograph/stage",
+      "local_build_ok": true
+    },
+    "cmake_project": {
+      "repo": "/path/to/cmake/project",
+      "compile_commands": "/path/to/build/compile_commands.json"
+    }
+  }
+}

@@ -1,0 +1,223 @@
+"""Source snapshot at a git ref and the project's own compile lines.
+
+The snapshot is a `git archive` of one commit in the stage directory, so the source repo is only read.
+For Makefile projects the project's own Makefile runs in dry-run mode inside the snapshot (any config
+header it generates is written there), and the real compile lines are read from `make -n` output.
+"""
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+
+from .guard import clean_env, die
+
+SRC_EXT = (".c", ".cc", ".cpp", ".cxx", ".C", ".cu", ".hip")
+MPI_WRAPPERS = {"mpicc", "mpicxx", "mpic++", "mpiCC", "mpiicc", "mpiicpc", "mpiicpx", "mpiicx", "h5pcc", "h5c++"}
+DEVICE_WRAPPERS = {"hipcc", "nvcc", "nvcc_wrapper", "hipcc.pl", "amdclang++"}
+# flags that change what the front end sees; everything else (optimisation, warnings, codegen) is dropped
+KEEP_PREFIX = ("-I", "-D", "-U", "-isystem", "-iquote", "-idirafter", "-include", "-std=", "--std=", "-x")
+KEEP_EXACT = {"-fopenmp", "-pthread", "-qopenmp", "-fopenmp-simd"}
+TAKES_ARG = {"-I", "-D", "-U", "-isystem", "-iquote", "-idirafter", "-include", "-x"}
+
+
+def run(cmd, cwd=None, extra_env=None):
+    p = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         env=clean_env(extra_env), universal_newlines=True)
+    out, err = p.communicate()
+    return p.returncode, out, err
+
+
+def sha1_file(path):
+    h = hashlib.sha1()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def resolve_ref(repo, ref):
+    rc, out, err = run(["git", "-C", repo, "rev-parse", "--verify", ref + "^{commit}"])
+    if rc:
+        die("git ref %r not found in %s: %s" % (ref, repo, err.strip()))
+    return out.strip()
+
+
+def snapshot(prof, ref):
+    """git archive <ref> into <stage_dir>/tree-<hash>; reused when complete."""
+    full = resolve_ref(prof["repo"], ref)
+    os.makedirs(os.path.join(prof["stage_dir"], prof["name"]), exist_ok=True)
+    dest = os.path.join(os.path.realpath(os.path.join(prof["stage_dir"], prof["name"])), "tree-" + full[:12])
+    done = os.path.join(dest, ".cograph-complete")
+    if not os.path.isfile(done):
+        if os.path.isdir(dest):
+            shutil.rmtree(dest)
+        os.makedirs(dest)
+        arch = subprocess.Popen(["git", "-C", prof["repo"], "archive", "--format=tar", full],
+                                stdout=subprocess.PIPE, env=clean_env())
+        tar = subprocess.Popen(["tar", "-x", "-C", dest], stdin=arch.stdout)
+        arch.stdout.close()
+        if tar.wait() or arch.wait():
+            die("git archive %s failed" % full[:12])
+        open(done, "w").close()
+    return full, dest
+
+
+def copy_in(prof, tree):
+    """Place Config/systype files into the snapshot; returns {dest: sha1} for the DB record."""
+    rec = {}
+    for src, dst in sorted(prof["copy_in"].items()):
+        s = os.path.join(tree, src[5:]) if src.startswith("tree:") else os.path.expanduser(src)
+        if not os.path.isfile(s):
+            die("copy_in source missing: %s" % src)
+        d = os.path.join(tree, dst)
+        os.makedirs(os.path.dirname(d) or tree, exist_ok=True)
+        if os.path.realpath(s) != os.path.realpath(d):
+            shutil.copyfile(s, d)
+        rec[dst] = sha1_file(d)
+    return rec
+
+
+def _wrapper_flags(compiler):
+    """Front-end flags an MPI/HDF5 wrapper adds, from the wrapper itself."""
+    for probe in (["--showme:compile"], ["-compile_info"], ["-show"]):
+        rc, out, _ = run([compiler] + probe)
+        if rc == 0 and out.strip():
+            toks = shlex.split(out)
+            if probe[0] != "--showme:compile":
+                toks = toks[1:]
+            return [t for t in toks if t.startswith(("-I", "-D", "-isystem", "-pthread"))]
+    die("cannot expand compiler wrapper %s (tried --showme:compile, -compile_info, -show)" % compiler)
+
+
+def _filter(args, cwd, drop_res):
+    out, i = [], 0
+    while i < len(args):
+        a = args[i]
+        if any(r.search(a) for r in drop_res):
+            i += 1 + (1 if a in TAKES_ARG else 0)
+            continue
+        if a in TAKES_ARG and i + 1 < len(args):
+            val = args[i + 1]
+            if a in ("-I", "-isystem", "-iquote", "-idirafter") and not os.path.isabs(val):
+                val = os.path.normpath(os.path.join(cwd, val))
+            out += [a, val]
+            i += 2
+            continue
+        if a.startswith(("-I", "-iquote")) and len(a) > 2 and not a.startswith("-isystem"):
+            flag = "-I" if a.startswith("-I") else "-iquote"
+            path = a[len(flag):]
+            out.append(flag + (path if os.path.isabs(path) else os.path.normpath(os.path.join(cwd, path))))
+        elif a.startswith("--std="):
+            out.append(a[1:])
+        elif a == "-qopenmp":
+            out.append("-fopenmp")
+        elif a in KEEP_EXACT or a.startswith(KEEP_PREFIX):
+            out.append(a)
+        i += 1
+    return out
+
+
+def _lang(path, comp=""):
+    """Language as the build's compiler sees the host side (one DB per systype; never a mixed macro set)."""
+    if comp.startswith("hipcc") or comp == "amdclang++":
+        return ["-x", "hip", "--offload-host-only", "-nogpuinc", "-nogpulib"]
+    if comp in ("nvcc", "nvcc_wrapper") or path.endswith(".cu"):
+        return ["-x", "cuda", "--cuda-host-only", "-nocudainc", "-nocudalib"]
+    if path.endswith(".c"):
+        return ["-x", "c"]
+    return ["-x", "c++"]
+
+
+def _compile_lines(text):
+    """Yield argv lists of commands in make -n output that compile one source file."""
+    for raw in text.replace("\\\n", " ").splitlines():
+        line = raw.strip().lstrip("@")
+        if " -c " not in " %s " % line:
+            continue
+        for part in re.split(r"\s*(?:&&|;|\|\|)\s*", line):
+            try:
+                argv = shlex.split(part)
+            except ValueError:
+                continue
+            if "-c" in argv and any(t.endswith(SRC_EXT) for t in argv):
+                yield argv
+
+
+def make_dryrun(prof, tree):
+    """Compile entries [(rel_tu, front_end_args, status)] from the project's own Makefile."""
+    mdir = os.path.join(tree, prof["make_dir"])
+    cmd = ["make", "-n", "-B"] + list(prof["make_args"])
+    if prof.get("systype"):
+        if prof["systype_check"]:
+            texts = ""
+            for fn in os.listdir(mdir):
+                if fn.startswith("Makefile"):
+                    with open(os.path.join(mdir, fn), errors="replace") as fh:
+                        texts += fh.read()
+            if prof["systype"] not in texts:
+                die("systype %r appears in no Makefile* in %s: the dry run would use a default block"
+                    % (prof["systype"], prof["make_dir"]))
+        cmd.append("%s=%s" % (prof["systype_var"], prof["systype"]))
+    # two passes: files a Makefile generates while it is parsed ($(shell ...)) are missing from make's
+    # directory cache in the first pass, which can switch a pattern rule to a built-in one silently
+    run(cmd, cwd=mdir)
+    rc, out, err = run(cmd, cwd=mdir)
+    if rc:
+        die("make dry run failed (exit %d) in %s:\n%s" % (rc, prof["make_dir"], "\n".join(err.splitlines()[-15:])))
+    drop_res = [re.compile(x) for x in prof["drop_flags"]]
+    wrap_cache, entries, seen = {}, [], set()
+    for argv in _compile_lines(out):
+        comp = os.path.basename(argv[0])
+        src = [t for t in argv if t.endswith(SRC_EXT)][-1]
+        path = os.path.realpath(os.path.join(mdir, src))
+        if not path.startswith(tree + os.sep) or path in seen:
+            continue
+        seen.add(path)
+        rel = path[len(tree) + 1:]
+        if not os.path.isfile(path):
+            entries.append((rel, [], "skipped: source does not exist at dry-run time (generated by the build)"))
+            continue
+        extra = []
+        if comp in MPI_WRAPPERS:
+            if comp not in wrap_cache:
+                wrap_cache[comp] = _wrapper_flags(argv[0])
+            extra = wrap_cache[comp]
+        entries.append((rel, _lang(path, comp) + _filter(argv[1:], mdir, drop_res) + extra, "ok"))
+    if not entries:
+        die("make dry run printed no compile lines in %s (is the Makefile target right? make_args=%s)"
+            % (prof["make_dir"], prof["make_args"]))
+    return entries
+
+
+def cmake_entries(prof, tree):
+    """Compile entries from a CMake compile_commands.json whose paths point into the snapshot or the repo."""
+    path = os.path.expanduser(prof["compile_commands"])
+    if os.path.isdir(path):
+        path = os.path.join(path, "compile_commands.json")
+    if not os.path.isfile(path):
+        die("compile_commands.json not found: %s" % path)
+    with open(path) as fh:
+        data = json.load(fh)
+    drop_res = [re.compile(x) for x in prof["drop_flags"]]
+    entries, seen = [], set()
+    for e in data:
+        cwd = e.get("directory", tree)
+        f = os.path.realpath(os.path.join(cwd, e["file"]))
+        for root in (tree, prof["repo"]):
+            if f.startswith(root + os.sep):
+                rel = f[len(root) + 1:]
+                break
+        else:
+            continue
+        if rel in seen:
+            continue
+        seen.add(rel)
+        argv = e.get("arguments") or shlex.split(e["command"])
+        comp = os.path.basename(argv[0])
+        entries.append((rel, _lang(f, comp) + _filter(argv[1:], cwd, drop_res), "ok"))
+    if not entries:
+        die("no compile entries under the repo in %s" % path)
+    return entries
