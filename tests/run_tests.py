@@ -27,6 +27,7 @@ MUTATIONS = [
     ("cograph/tree.py", ('        env[prof["systype_var"]] = prof["systype"]\n', 'if prof.get("systype") and prof["systype_check"]:'),
      ('        cmd.append("%s=%s" % (prof["systype_var"], prof["systype"]))\n', "if False:"), "build_a"),
     ("cograph/tree.py", "if rc2 == 0 and _signature(out2) == _signature(out):", "if False:", "systype_no_block"),
+    ("cograph/query.py", 'partial=%d/%d%s"', '%d/%d%s"', "short_header"),
     ("cograph/tree.py", "if prof[\"systype\"] not in texts:", "if False:", "bad_systype"),
     ("cograph/query.py", "if len(by_q) > 1:", "if False:", "ambiguous"),
     ("cograph/query.py", "return \"absence is not proof", "return \"(", "absence"),
@@ -59,6 +60,7 @@ def setup(work):
         "b": dict(base, copy_in={"tree:Config_b.sh": "Config.sh"}),
         "badsys": dict(base, systype="Nope_CPU"),
         "noblock": dict(base, systype="Demo_ARM"),
+        "inherit_b": {"base": "a", "copy_in": {"tree:Config_b.sh": "Config.sh"}},
         "gpu": dict(base, systype="Demo_GPU"),
         "strict": dict(base, local_build_ok=False),
         "badmake": dict(base, make_args=["no_such_target"]),
@@ -123,8 +125,16 @@ def run_suite(pkg, work):
     check("one_tu_refresh", cg("refresh", "-p", "a"), 0, [r"re-indexed=1"])
     check("build_b", cg("build", "-p", "b"), 0, [r"TUs=3"])
     check("find_kind", cg("find", "-p", "a", "run", "--kind", "fn"), 0, [r"find 'run': 2 symbols"])
+    check("short_header", cg("callers", "-p", "a", "kernel"), 0, [r"^# repo@\w{12} Config\.sh=\w{6} Demo_CPU partial=0/2\n"])
+    check("meta_header", cg("callers", "-p", "a", "kernel", "--meta"), 0, [r"^# .* built=\S+ TUs=2 .*libclang="])
+    code, out = cg("q", "-p", "a", "callers kernel", "fields Particle::vel --writes-only", "callers run")
+    ok = (code == 3 and out.count("\n# ") + out.startswith("# ") == 1 and "> callers kernel" in out
+          and "1 direct" in out and "WRITE kick" in out.replace("  ", " ") and "AMBIGUOUS" in out)
+    results["batch"] = (ok, "" if ok else "exit %d\n%s" % (code, out[-1500:]))
+    check("agent_help", cg("agent-help"), 0, [r"Absence is not proof"])
+    check("inherit", cg("build", "-p", "inherit_b"), 0, [r"TUs=3"])
     check("diff", cg("diff", "-p", "a", "b"), 0,
-          [r"functions A-only 0 B-only 1", r"fn\s+B only\s+extra_write\s+extra\.cc:2",
+          [r"functions A-only 0 B-only 1", r"calls A-only 0 B-only 0", r"fn\s+B only\s+extra_write\s+extra\.cc:2",
            r"write B only\s+Particle::energy <- extra_write"])
     check("bad_systype", cg("build", "-p", "badsys"), 2, [r"appears in no Makefile"])
     check("systype_no_block", cg("build", "-p", "noblock"), 2, [r"no systype block matched"])

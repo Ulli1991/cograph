@@ -16,7 +16,7 @@ CALL_ROLES = ("CALL", "DYNAMIC")
 
 
 class Ctx(object):
-    def __init__(self, db, repo=None, maxn=20, json_out=None, json_stdout=False):
+    def __init__(self, db, repo=None, maxn=20, json_out=None, json_stdout=False, full_meta=False):
         if not os.path.isfile(db):
             die("no database at %s (run build first)" % db)
         # immutable: no lock syscalls on Lustre/NFS; safe because builds replace the file by rename
@@ -28,23 +28,32 @@ class Ctx(object):
         self.n_tus = self.conn.execute("SELECT COUNT(*) FROM tus WHERE status='ok'").fetchone()[0]
         self.n_skip = self.conn.execute("SELECT COUNT(*) FROM tus WHERE status!='ok'").fetchone()[0]
         self.repo, self.maxn, self.json_out, self.json_stdout = repo, maxn, json_out, json_stdout
+        self.full_meta = full_meta
         self.record = {"meta": self.meta, "hits": []}
 
     def header(self):
         m = self.meta
         stale = ""
-        if self.repo and m.get("ref"):
-            p = subprocess.Popen(["git", "-C", self.repo, "rev-parse", m["ref"]], stdout=subprocess.PIPE,
+        track = m.get("track") or m.get("ref")
+        repo = self.repo or m.get("repo_path")
+        if repo and track:
+            p = subprocess.Popen(["git", "-C", repo, "rev-parse", track], stdout=subprocess.PIPE,
                                  stderr=subprocess.DEVNULL, env=clean_env(), universal_newlines=True)
             now = p.communicate()[0].strip()
             if now and now != m.get("hash"):
-                stale = " STALE(%s now %s)" % (m["ref"], now[:12])
+                stale = " STALE(%s now %s)" % (track, now[:12])
         self.record["header_stale"] = stale.strip()
         if self.json_stdout:
             return
-        print("# %s@%s %s systype=%s built=%s TUs=%d partial=%d not-indexed=%d%s" % (
-            m.get("repo_name"), m.get("hash", "")[:12], m.get("copied", ""), m.get("systype") or "-",
-            m.get("built_at"), self.n_tus, len(self.partial), self.n_skip, stale))
+        if self.full_meta or stale:
+            print("# %s@%s %s systype=%s built=%s TUs=%d partial=%d not-indexed=%d libclang=%s%s" % (
+                m.get("repo_name"), m.get("hash", "")[:12], m.get("copied", ""), m.get("systype") or "-",
+                m.get("built_at"), self.n_tus, len(self.partial), self.n_skip, m.get("libclang", "?").split()[-1], stale))
+        else:
+            cfg = ",".join(x.split("=")[0].split("/")[-1] + "=" + x.split("=")[-1][:6] for x in m.get("copied", "").split(";") if x)
+            print("# %s@%s %s %s partial=%d/%d%s" % (m.get("repo_name"), m.get("hash", "")[:12], cfg or "-",
+                                                    m.get("systype") or "-", len(self.partial), self.n_tus,
+                                                    " not-indexed=%d" % self.n_skip if self.n_skip else ""))
 
     def absence(self):
         return "absence is not proof: %d of %d TUs parsed with errors, %d not indexed" % (
@@ -75,6 +84,9 @@ class Ctx(object):
         self.record["hits"].append(fields)
         if not self.json_stdout and len(self.record["hits"]) <= self.maxn:
             print(text)
+
+    def reset(self):
+        self.record = {"meta": self.meta, "hits": []}
 
     def done(self):
         n = len(self.record["hits"])
@@ -281,13 +293,16 @@ def _sets(conn):
         "SELECT t.qname, s.qname, e.file, MIN(e.line) FROM edges e JOIN symbols s ON s.usr=e.src "
         "JOIN symbols t ON t.usr=e.dst WHERE e.role IN ('WRITE','ADDR') AND t.kind IN ('field','var','static_var') "
         "GROUP BY t.qname, s.qname")}
-    return fns, writers
+    calls = {(r[0], r[1]): (r[2], r[3]) for r in conn.execute(
+        "SELECT s.qname, t.qname, e.file, MIN(e.line) FROM edges e JOIN symbols s ON s.usr=e.src "
+        "JOIN symbols t ON t.usr=e.dst WHERE e.role IN ('CALL','DYNAMIC') GROUP BY s.qname, t.qname")}
+    return fns, writers, calls
 
 
 def cmd_diff(ca, cb, what):
     """Same extraction applied to both databases (one function, so the comparison is symmetric)."""
-    fa, wa = _sets(ca.conn)
-    fb, wb = _sets(cb.conn)
+    fa, wa, xa = _sets(ca.conn)
+    fb, wb, xb = _sets(cb.conn)
     ma, mb = ca.meta, cb.meta
     tag_a = "A=%s@%s" % (ma.get("repo_name"), ma.get("hash", "")[:12])
     tag_b = "B=%s@%s" % (mb.get("repo_name"), mb.get("hash", "")[:12])
@@ -298,10 +313,14 @@ def cmd_diff(ca, cb, what):
     if what in ("all", "writers"):
         out += [("write", "A only", "%s <- %s" % k, wa[k]) for k in sorted(set(wa) - set(wb))]
         out += [("write", "B only", "%s <- %s" % k, wb[k]) for k in sorted(set(wb) - set(wa))]
-    ca.verdict("diff %s vs %s: functions A-only %d B-only %d; field writers A-only %d B-only %d "
-               "(partial TUs A %d B %d: one-sided entries there may be parse loss)" % (
+    if what in ("all", "calls"):
+        out += [("call", "A only", "%s -> %s" % k, xa[k]) for k in sorted(set(xa) - set(xb))]
+        out += [("call", "B only", "%s -> %s" % k, xb[k]) for k in sorted(set(xb) - set(xa))]
+    ca.verdict("diff %s vs %s: functions A-only %d B-only %d; field writers A-only %d B-only %d; "
+               "calls A-only %d B-only %d (partial TUs A %d B %d: one-sided entries there may be parse loss)" % (
                    tag_a, tag_b, len(set(fa) - set(fb)), len(set(fb) - set(fa)),
-                   len(set(wa) - set(wb)), len(set(wb) - set(wa)), len(ca.partial), len(cb.partial)))
+                   len(set(wa) - set(wb)), len(set(wb) - set(wa)), len(set(xa) - set(xb)), len(set(xb) - set(xa)),
+                   len(ca.partial), len(cb.partial)))
     for kind, side, q, (f, ln) in out:
         ca.hit("  %-5s %s  %s  %s:%d" % (kind, side, q, f, ln), kind=kind, side=side, item=q, file=f, line=ln)
     ca.done()

@@ -164,7 +164,7 @@ def build(prof, ref, jobs=None, full=False):
 
     meta = {
         "status": "complete", "profile": prof["name"], "repo_name": os.path.basename(prof["repo"]),
-        "ref": ref, "hash": full_hash, "built_at": datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%MZ"),
+        "ref": ref, "track": prof.get("track") or "", "hash": full_hash, "built_at": datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%MZ"),
         "systype": prof.get("systype") or "", "copied": ";".join("%s=%s" % (k, v[:12]) for k, v in sorted(copied.items())),
         "libclang": clang_version(libclang), "cograph": __version__, "repo_path": prof["repo"],
         "extra_args": " ".join(prof.get("extra_args") or []),

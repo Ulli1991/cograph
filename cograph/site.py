@@ -41,9 +41,18 @@ def load_profile(name):
     profiles = cfg.get("profiles", {})
     if name not in profiles:
         die("profile %r not in %s (have: %s)" % (name, path, ", ".join(sorted(profiles)) or "none"))
+    chain, cur = [], name
+    while cur:
+        if cur in chain:
+            die("profile inheritance loop: %s" % " -> ".join(chain + [cur]))
+        if cur not in profiles:
+            die("profile %r (base of %r) not in %s" % (cur, chain[-1], path))
+        chain.append(cur)
+        cur = profiles[cur].get("base")
     prof = dict(DEFAULTS)
     prof.update(cfg.get("defaults", {}))
-    prof.update(profiles[name])
+    for p in reversed(chain):
+        prof.update(profiles[p])
     prof["name"] = name
     for key in ("repo", "db_dir", "stage_dir"):
         if not prof.get(key):
