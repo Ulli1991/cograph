@@ -300,6 +300,10 @@ def _sets(conn):
     return fns, writers, calls
 
 
+def _norm(path, prefix):
+    return path[len(prefix):] if prefix and path and path.startswith(prefix) else path
+
+
 def cmd_diff(ca, cb, what, only=None, listing=False):
     """Same extraction applied to both databases (one function, so the comparison is symmetric)."""
     fa, wa, xa = _sets(ca.conn)
@@ -317,11 +321,13 @@ def cmd_diff(ca, cb, what, only=None, listing=False):
     if what in ("all", "calls"):
         out += [("call", "A only", "%s -> %s" % k, xa[k]) for k in sorted(set(xa) - set(xb))]
         out += [("call", "B only", "%s -> %s" % k, xb[k]) for k in sorted(set(xb) - set(xa))]
-    ca.verdict("diff %s vs %s: functions A-only %d B-only %d; field writers A-only %d B-only %d; "
+    ca.verdict("diff %s vs %s (by qualified name; paths relative to each source root): functions A-only %d B-only %d; field writers A-only %d B-only %d; "
                "calls A-only %d B-only %d (partial TUs A %d B %d: one-sided entries there may be parse loss)" % (
                    tag_a, tag_b, len(set(fa) - set(fb)), len(set(fb) - set(fa)),
                    len(set(wa) - set(wb)), len(set(wb) - set(wa)), len(set(xa) - set(xb)), len(set(xb) - set(xa)),
                    len(ca.partial), len(cb.partial)))
+    pa, pb = ca.meta.get("path_prefix", ""), cb.meta.get("path_prefix", "")
+    out = [(k, s, q, (_norm(f, pa if s == "A only" else pb), ln)) for k, s, q, (f, ln) in out]
     if only:
         rx = re.compile(only)
         out = [o for o in out if rx.search(o[2]) or rx.search(o[3][0] or "")]

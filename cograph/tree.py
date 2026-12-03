@@ -17,6 +17,14 @@ from .guard import clean_env, die
 
 SRC_EXT = (".c", ".cc", ".cpp", ".cxx", ".C", ".cu", ".hip")
 MPI_WRAPPERS = {"mpicc", "mpicxx", "mpic++", "mpiCC", "mpiicc", "mpiicpc", "mpiicpx", "mpiicx", "h5pcc", "h5c++"}
+CODE_EXT = SRC_EXT + (".h", ".hh", ".hpp", ".hxx", ".inc", ".cuh", ".tpp", ".ipp")
+DOC_EXT = (".md", ".rst", ".txt", ".pdf", ".png", ".jpg", ".svg", ".ipynb", ".tex", ".bib")
+MARK = ".cograph-complete"
+COPIED_LIST = ".cograph-copied"
+# environment variables that differ between jobs without changing what make prints
+_VOLATILE_ENV = re.compile(r"^(SLURM_|SBATCH_|SSH_|XDG_|BASH_FUNC_|PMIX_|KRB5|TMUX|STY$|TMPDIR$|PWD$|OLDPWD$|SHLVL$|_$|"
+                           r"HOSTNAME$|HOST$|TERM|DISPLAY$|LS_COLORS$|COLUMNS$|LINES$|PS1$|PROMPT_COMMAND$|HIST|MAIL$|"
+                           r"COGRAPH_CONFIG$)")
 DEVICE_WRAPPERS = {"hipcc", "nvcc", "nvcc_wrapper", "hipcc.pl", "amdclang++"}
 # flags that change what the front end sees; everything else (optimisation, warnings, codegen) is dropped
 KEEP_PREFIX = ("-I", "-D", "-U", "-isystem", "-iquote", "-idirafter", "-include", "-std=", "--std=", "-x")
@@ -49,24 +57,91 @@ def resolve_ref(repo, ref):
     return out.strip()
 
 
-def snapshot(prof, ref):
-    """git archive <ref> into <stage_dir>/tree-<hash>; reused when complete."""
-    full = resolve_ref(prof["repo"], ref)
-    os.makedirs(os.path.join(prof["stage_dir"], prof["name"]), exist_ok=True)
-    dest = os.path.join(os.path.realpath(os.path.join(prof["stage_dir"], prof["name"])), "tree-" + full[:12])
-    done = os.path.join(dest, ".cograph-complete")
-    if not os.path.isfile(done):
-        if os.path.isdir(dest):
-            shutil.rmtree(dest)
-        os.makedirs(dest)
-        arch = subprocess.Popen(["git", "-C", prof["repo"], "archive", "--format=tar", full],
-                                stdout=subprocess.PIPE, env=clean_env())
+def _extract(repo, full, dest, paths=None):
+    """git archive <full> [-- paths] | tar -x -C dest (existing files are replaced)."""
+    chunks = [None] if paths is None else [paths[i:i + 500] for i in range(0, len(paths), 500)]
+    for chunk in chunks:
+        if chunk == []:
+            continue
+        cmd = ["git", "-C", repo, "archive", "--format=tar", full] + (["--"] + chunk if chunk else [])
+        arch = subprocess.Popen(cmd, stdout=subprocess.PIPE, env=clean_env())
         tar = subprocess.Popen(["tar", "-x", "-C", dest], stdin=arch.stdout)
         arch.stdout.close()
         if tar.wait() or arch.wait():
+            return False
+    return True
+
+
+def _latest_tree(base, dest):
+    best = None
+    for d in os.listdir(base):
+        p = os.path.join(base, d)
+        m = os.path.join(p, MARK)
+        if d.startswith("tree-") and p != dest and os.path.isfile(m):
+            if best is None or os.path.getmtime(m) > os.path.getmtime(os.path.join(best, MARK)):
+                best = p
+    return best
+
+
+def _update_tree(repo, prev, full, dest):
+    """Turn the snapshot of an earlier commit into the snapshot of <full>: only changed paths are rewritten;
+    files copy_in placed there are restored from the commit or removed first."""
+    with open(os.path.join(prev, MARK)) as fh:
+        old = fh.read().strip()
+    if not old:
+        return False
+    rc, out, _ = run(["git", "-C", repo, "diff", "--name-status", "--no-renames", "-z", old, full])
+    if rc:
+        return False
+    toks = out.split("\0")
+    changes = list(zip(toks[0::2], toks[1::2]))
+    copied_prev = []
+    cl = os.path.join(prev, COPIED_LIST)
+    if os.path.isfile(cl):
+        with open(cl) as fh:
+            copied_prev = [x for x in fh.read().splitlines() if x]
+    os.remove(os.path.join(prev, MARK))
+    if os.path.isdir(dest):
+        shutil.rmtree(dest)
+    os.rename(prev, dest)
+    extract = []
+    for st, p in changes:
+        if st.startswith("D"):
+            if os.path.lexists(os.path.join(dest, p)):
+                os.remove(os.path.join(dest, p))
+        elif p:
+            extract.append(p)
+    for p in copied_prev:
+        if run(["git", "-C", repo, "cat-file", "-e", "%s:%s" % (full, p)])[0] == 0:
+            extract.append(p)
+        elif os.path.lexists(os.path.join(dest, p)):
+            os.remove(os.path.join(dest, p))
+    return _extract(repo, full, dest, sorted(set(extract)))
+
+
+def snapshot(prof, ref):
+    """Snapshot of <ref> in <stage_dir>/<profile>/tree-<hash>: reused when complete, else made from the
+    profile's previous snapshot by applying the commit diff, else by a full git archive."""
+    full = resolve_ref(prof["repo"], ref)
+    os.makedirs(os.path.join(prof["stage_dir"], prof["name"]), exist_ok=True)
+    base = os.path.realpath(os.path.join(prof["stage_dir"], prof["name"]))
+    dest = os.path.join(base, "tree-" + full[:12])
+    done = os.path.join(dest, MARK)
+    if os.path.isfile(done):
+        return full, dest, "reused"
+    prev = _latest_tree(base, dest) if prof.get("incremental_snapshot", True) else None
+    if prev and _update_tree(prof["repo"], prev, full, dest):
+        mode = "updated"
+    else:
+        if os.path.isdir(dest):
+            shutil.rmtree(dest)
+        os.makedirs(dest)
+        if not _extract(prof["repo"], full, dest):
             die("git archive %s failed" % full[:12])
-        open(done, "w").close()
-    return full, dest
+        mode = "full"
+    with open(done, "w") as fh:
+        fh.write(full + "\n")
+    return full, dest, mode
 
 
 def copy_in(prof, tree):
@@ -81,7 +156,74 @@ def copy_in(prof, tree):
         if os.path.realpath(s) != os.path.realpath(d):
             shutil.copyfile(s, d)
         rec[dst] = sha1_file(d)
+    with open(os.path.join(tree, COPIED_LIST), "w") as fh:
+        fh.write("".join(d + "\n" for d in sorted(rec)))
     return rec
+
+
+def compile_key(prof, full, copied, libclang):
+    """What the dry run's output can depend on: content of every non-code file at the commit (Makefiles,
+    scripts, Configs), the list of code files, the copied files, the profile's build keys, the environment
+    without per-job variables, libclang and this module. Code file content is not in it (make -n -B does
+    not read it)."""
+    rc, out, err = run(["git", "-C", prof["repo"], "ls-tree", "-r", full])
+    if rc:
+        die("git ls-tree %s failed: %s" % (full[:12], err.strip()))
+    h = hashlib.sha1()
+    for line in out.splitlines():
+        path = line.split("\t", 1)[-1]
+        if path.endswith(DOC_EXT):
+            continue
+        h.update((path if path.endswith(CODE_EXT) else line).encode("utf-8", "replace") + b"\n")
+    env = sorted((k, v) for k, v in clean_env().items() if not _VOLATILE_ENV.search(k))
+    keys = {k: prof.get(k) for k in ("make_dir", "make_args", "systype", "systype_var", "systype_check", "drop_flags",
+                                     "gcc_install_dir", "rocm_path", "extra_args_by_compiler", "extra_args",
+                                     "index_prefixes")}
+    h.update(json.dumps([keys, sorted(copied.items()), env, libclang, sha1_file(__file__)], sort_keys=True).encode())
+    return h.hexdigest()
+
+
+def generated_files(prof, tree, full):
+    """Files in the snapshot that are neither in the commit nor copied in: made while make parsed."""
+    rc, out, _ = run(["git", "-C", prof["repo"], "ls-tree", "-r", "--name-only", "-z", full])
+    known = set(out.split("\0"))
+    cl = os.path.join(tree, COPIED_LIST)
+    if os.path.isfile(cl):
+        with open(cl) as fh:
+            known |= set(fh.read().splitlines())
+    gen = {}
+    for root, _, files in os.walk(tree):
+        for f in files:
+            rel = os.path.relpath(os.path.join(root, f), tree)
+            if rel not in known and not rel.startswith(".cograph"):
+                gen[rel] = sha1_file(os.path.join(root, f))
+    return gen
+
+
+def cached_lines(path, key, tree):
+    """Compile entries from the cache when the key matches and every generated file is present unchanged."""
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path) as fh:
+            c = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    if c.get("key") != key:
+        return None
+    for rel, sha in c.get("generated", {}).items():
+        p = os.path.join(tree, rel)
+        if not os.path.isfile(p) or sha1_file(p) != sha:
+            return None
+    return [(rel, [a.replace("$TREE", tree) for a in args], st) for rel, args, st in c["entries"]]
+
+
+def save_lines(path, key, tree, entries, generated):
+    data = {"key": key, "generated": generated,
+            "entries": [(rel, [a.replace(tree, "$TREE") for a in args], st) for rel, args, st in entries]}
+    with open(path + ".tmp", "w") as fh:
+        json.dump(data, fh)
+    os.rename(path + ".tmp", path)
 
 
 def _wrapper_flags(compiler):
@@ -160,10 +302,16 @@ def _filter(args, cwd, drop_res, darwin=None):
     return out
 
 
-def _lang(path, comp=""):
+def _lang(path, comp="", prof=None, argv=()):
     """Language as the build's compiler sees the host side (one DB per systype; never a mixed macro set)."""
-    if comp.startswith("hipcc") or comp == "amdclang++":
-        return ["-x", "hip", "--offload-host-only", "-nogpuinc", "-nogpulib"]
+    prof = prof or {}
+    hip_x = any(argv[i] == "-x" and argv[i + 1] == "hip" for i in range(len(argv) - 1))
+    if comp.startswith("hipcc") or path.endswith(".hip") or hip_x:
+        out = ["-x", "hip", "--offload-host-only", "-nogpulib", "-D__HIP_PLATFORM_AMD__=1"]
+        rocm = prof.get("rocm_path") or os.environ.get("ROCM_PATH")
+        if rocm:
+            out.append("--rocm-path=" + rocm)
+        return out
     if comp in ("nvcc", "nvcc_wrapper") or path.endswith(".cu"):
         return ["-x", "cuda", "--cuda-host-only", "-nocudainc", "-nocudalib"]
     if path.endswith(".c"):
@@ -258,8 +406,9 @@ def make_dryrun(prof, tree):
             if comp not in wrap_cache:
                 wrap_cache[comp] = _wrapper_flags(argv[0])
             extra = wrap_cache[comp]
-        entries.append((rel, _lang(path, comp) + _filter(argv[1:], mdir, drop_res) + extra +
-                        _toolchain(prof, argv[0], comp), "ok"))
+        entries.append((rel, _lang(path, comp, prof, argv) + _filter(argv[1:], mdir, drop_res) + extra +
+                        _toolchain(prof, argv[0], comp) + list(prof.get("extra_args_by_compiler", {}).get(comp, [])),
+                        "ok"))
     if not entries:
         die("make dry run printed no compile lines in %s (is the Makefile target right? make_args=%s)"
             % (prof["make_dir"], prof["make_args"]))
@@ -306,7 +455,8 @@ def cmake_entries(prof, tree):
         argv = e.get("arguments") or shlex.split(e["command"])
         comp = os.path.basename(argv[0])
         args = _retarget(_filter(argv[1:], cwd, drop_res), prof["repo"], tree) + _toolchain(prof, argv[0], comp)
-        entries.append((rel, _lang(f, comp) + args, "ok"))
+        entries.append((rel, _lang(f, comp, prof, argv) + args + list(prof.get("extra_args_by_compiler", {}).get(comp, [])),
+                        "ok"))
     if not entries:
         die("no compile entries under the repo in %s" % path)
     return entries

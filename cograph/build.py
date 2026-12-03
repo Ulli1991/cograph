@@ -18,7 +18,8 @@ from . import __version__
 from .clangidx import clang_version, find_libclang, index_tu, macos_sysroot, resource_dir, worker_init
 from .guard import die, require_build_host
 from .site import db_path
-from .tree import cmake_entries, copy_in, make_dryrun, sha1_file, snapshot
+from .tree import (cached_lines, cmake_entries, compile_key, copy_in, generated_files, make_dryrun, save_lines,
+                   sha1_file, snapshot)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, val TEXT);
@@ -49,6 +50,16 @@ def _args_hash(args, tree):
     return hashlib.sha1("\x00".join(norm).encode("utf-8")).hexdigest()[:16]
 
 
+def _read_meta(path):
+    try:
+        c = sqlite3.connect("file:%s?mode=ro" % path, uri=True)
+        st = dict(c.execute("SELECT key, val FROM meta").fetchall())
+        c.close()
+        return st
+    except sqlite3.Error:
+        return {}
+
+
 def rebuild_symbols(conn):
     """One row per USR (no window functions, so SQLite < 3.25 gives the same answer)."""
     conn.execute("DELETE FROM symbols")
@@ -70,10 +81,30 @@ def build(prof, ref, jobs=None, full=False):
     except OSError:
         die("another build holds %s.lock" % final)
 
-    full_hash, tree = snapshot(prof, ref)
+    full_hash, tree, snap_mode = snapshot(prof, ref)
     copied = copy_in(prof, tree)
-    entries = cmake_entries(prof, tree) if prof.get("compile_commands") else make_dryrun(prof, tree)
+    t_snap = time.time()
     libclang = find_libclang(prof)
+    key = ""
+    if prof.get("compile_commands"):
+        entries, lines_mode = cmake_entries(prof, tree), "compile_commands.json"
+    else:
+        key = compile_key(prof, full_hash, copied, libclang)
+        entries, lines_mode = cached_lines(final + ".compile-lines.json", key, tree), "cached"
+        if entries is None:
+            entries, lines_mode = make_dryrun(prof, tree), "dry run"
+            save_lines(final + ".compile-lines.json", key, tree, entries, generated_files(prof, tree, full_hash))
+    t_lines = time.time()
+    if key and not full and os.path.isfile(final):
+        st = _read_meta(final)
+        if (st.get("status") == "complete" and st.get("profile") == prof["name"] and st.get("hash") == full_hash
+                and st.get("compile_key") == key and st.get("track", "") == (prof.get("track") or "")):
+            lock.close()
+            print("BUILD UNCHANGED: %s@%s re-indexed=0 (same commit, copied files and compile lines; database kept) "
+                  "%.1fs [snapshot %.1fs %s; compile lines %.1fs %s]" % (
+                      st.get("repo_name"), full_hash[:12], time.time() - t0, t_snap - t0, snap_mode,
+                      t_lines - t_snap, lines_mode))
+            return 0
     extra = list(prof.get("extra_args") or [])
     rdir = resource_dir(libclang)
     if rdir:
@@ -158,6 +189,7 @@ def build(prof, ref, jobs=None, full=False):
             pool.close()
             pool.join()
 
+    t_index = time.time()
     # file hashes for every dependency now recorded; symbols rebuilt from the per-TU rows
     conn.execute("DELETE FROM files")
     for (p,) in conn.execute("SELECT DISTINCT path FROM tu_deps").fetchall():
@@ -171,7 +203,9 @@ def build(prof, ref, jobs=None, full=False):
         "ref": ref, "track": prof.get("track") or "", "hash": full_hash, "built_at": datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%MZ"),
         "systype": prof.get("systype") or "", "copied": ";".join("%s=%s" % (k, v[:12]) for k, v in sorted(copied.items())),
         "libclang": clang_version(libclang), "cograph": __version__, "repo_path": prof["repo"],
-        "extra_args": " ".join(prof.get("extra_args") or []),
+        "extra_args": " ".join(prof.get("extra_args") or []), "compile_key": key,
+        "path_prefix": prof.get("path_prefix") if prof.get("path_prefix") is not None else (
+            "" if prof["make_dir"].strip("./") == "" else prof["make_dir"].strip("/") + "/"),
     }
     conn.executemany("INSERT OR REPLACE INTO meta VALUES (?,?)", sorted(meta.items()))
     conn.commit()
@@ -192,9 +226,12 @@ def build(prof, ref, jobs=None, full=False):
     os.remove(tmp)
     os.rename(staged, final)
     lock.close()
-    print("BUILD %s: %s@%s TUs=%d re-indexed=%d partial=%d skipped=%d symbols=%d edges=%d %.1fs" % (
-        "OK" if not n["partial"] else "PARTIAL", meta["repo_name"], full_hash[:12], n["tus"], len(tasks),
-        n["partial"], n["skipped"], n["symbols"], n["edges"], time.time() - t0))
+    t_end = time.time()
+    print("BUILD %s: %s@%s TUs=%d re-indexed=%d partial=%d skipped=%d symbols=%d edges=%d %.1fs "
+          "[snapshot %.1fs %s; compile lines %.1fs %s; index %.1fs; write %.1fs]" % (
+              "OK" if not n["partial"] else "PARTIAL", meta["repo_name"], full_hash[:12], n["tus"], len(tasks),
+              n["partial"], n["skipped"], n["symbols"], n["edges"], t_end - t0, t_snap - t0, snap_mode,
+              t_lines - t_snap, lines_mode, t_index - t_lines, t_end - t_index))
     for tu, ne, first in worst:
         print("  partial %s (%d errors): %s" % (tu, ne, first))
     return 0

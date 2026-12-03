@@ -34,6 +34,14 @@ MUTATIONS = [
      'args = _filter(argv[1:], cwd, drop_res)', "cmake_snapshot_headers"),
     ("cograph/tree.py", 'if a in ("-Xpreprocessor", "-Xclang") and i + 1 < len(args):', "if False:", "xpreprocessor_openmp"),
     ("cograph/tree.py", 'return ["--gcc-install-dir=" + d] if d else []', "return []", "gcc_install_dir"),
+    ("cograph/build.py", 'and st.get("compile_key") == key and', 'and False and', "refresh_noop"),
+    ("cograph/tree.py", "(path if path.endswith(CODE_EXT) else line)", "line", "header_refresh"),
+    ("cograph/tree.py", "(path if path.endswith(CODE_EXT) else line)", "path", "makefile_change"),
+    ("cograph/tree.py", "if not os.path.isfile(p) or sha1_file(p) != sha:", "if False:", "fresh_tree_regenerates"),
+    ("cograph/tree.py", 'if st.startswith("D"):', 'if st.startswith("Z"):', "snapshot_incremental"),
+    ("cograph/query.py", 'out = [(k, s, q, (_norm(f, pa if s == "A only" else pb), ln)) for k, s, q, (f, ln) in out]',
+     "pass", "diff_prefix"),
+    ("cograph/tree.py", '"-nogpulib", "-D__HIP_PLATFORM_AMD__=1"]', '"-nogpulib", "-nogpuinc"]', "hip_host_args"),
     ("cograph/tree.py", "    except OSError as exc:\n        die(\"cannot run", "    except ValueError as exc:\n        die(\"cannot run",
      "missing_program"),
     ("cograph/build.py", "ORDER BY t2.is_def DESC, t2.file != '' DESC, t2.file, t2.line LIMIT 1",
@@ -72,6 +80,7 @@ def setup(work):
         "noblock": dict(base, systype="Demo_ARM"),
         "inherit_b": {"base": "a", "copy_in": {"tree:Config_b.sh": "Config.sh"}},
         "nosys": dict(base, systype=None),
+        "b_strip": dict(base, copy_in={"tree:Config_b.sh": "Config.sh"}, path_prefix="extra"),
         "gpu": dict(base, systype="Demo_GPU"),
         "strict": dict(base, local_build_ok=False),
         "badmake": dict(base, make_args=["no_such_target"]),
@@ -132,18 +141,43 @@ def run_suite(pkg, work):
     except Exception as exc:
         ok, out = False, "%s\n%s" % (exc, out)
     results["json_sidecar"] = (ok, "" if ok else out)
-    check("refresh_noop", cg("refresh", "-p", "a"), 0, [r"re-indexed=0"])
+    check("refresh_noop", cg("refresh", "-p", "a"), 0, [r"BUILD UNCHANGED: .*re-indexed=0"])
     with open(os.path.join(repo, "include", "data.h"), "a") as fh:
         fh.write("inline void cool(int i) { P[i].energy *= 0.5; }\n")
+    with open(os.path.join(repo, "notes.md"), "w") as fh:
+        fh.write("scratch\n")
+    sh(["git", "add", "notes.md"], cwd=repo, env=genv)
     sh(["git", "commit", "-qam", "header change"], cwd=repo, env=genv)
     check("stale_header", cg("stats", "-p", "a"), 0, [r"STALE\(HEAD now"])
-    check("header_refresh", cg("refresh", "-p", "a"), 0, [r"re-indexed=2"])
+    check("header_refresh", cg("refresh", "-p", "a"), 0,
+          [r"re-indexed=2", r"snapshot [\d.]+s updated", r"compile lines [\d.]+s cached"])
     check("header_edge", cg("fields", "-p", "a", "Particle::energy", "--writes-only"), 0,
           [r"WRITE\s+cool\s+include/data\.h:10"])
     with open(os.path.join(repo, "main.cc"), "a") as fh:
         fh.write("// comment only\n")
+    sh(["git", "rm", "-q", "notes.md"], cwd=repo, env=genv)
     sh(["git", "commit", "-qam", "touch main.cc"], cwd=repo, env=genv)
-    check("one_tu_refresh", cg("refresh", "-p", "a"), 0, [r"re-indexed=1"])
+    one_tu = cg("refresh", "-p", "a")
+    one_tu_out = one_tu[1]
+    check("one_tu_refresh", one_tu, 0, [r"re-indexed=1"])
+    sdir = os.path.join(work, "stage", "a")
+    trees = [d for d in os.listdir(sdir) if d.startswith("tree-")]
+    ok = len(trees) == 1 and not os.path.exists(os.path.join(sdir, trees[0], "notes.md"))
+    if ok:
+        with open(os.path.join(sdir, trees[0], "main.cc")) as f1, open(os.path.join(repo, "main.cc")) as f2:
+            ok = f1.read() == f2.read()
+    ok = ok and bool(re.search(r"snapshot [\d.]+s updated", one_tu_out))
+    results["snapshot_incremental"] = (ok, "" if ok else "trees %s\n%s" % (trees, one_tu_out))
+    with open(os.path.join(repo, "Makefile"), "a") as fh:
+        fh.write("# build note\n")
+    sh(["git", "commit", "-qam", "Makefile comment"], cwd=repo, env=genv)
+    check("makefile_change", cg("refresh", "-p", "a"), 0, [r"compile lines [\d.]+s dry run", r"re-indexed=0"])
+    shutil.rmtree(sdir)
+    with open(os.path.join(repo, "main.cc"), "a") as fh:
+        fh.write("// second comment\n")
+    sh(["git", "commit", "-qam", "touch main.cc again"], cwd=repo, env=genv)
+    check("fresh_tree_regenerates", cg("refresh", "-p", "a"), 0,
+          [r"BUILD OK", r"partial=0", r"snapshot [\d.]+s full", r"compile lines [\d.]+s dry run"])
     check("build_b", cg("build", "-p", "b"), 0, [r"TUs=3"])
     check("find_kind", cg("find", "-p", "a", "run", "--kind", "fn"), 0, [r"find 'run': 2 symbols"])
     check("short_header", cg("callers", "-p", "a", "kernel"), 0, [r"^# repo@\w{12} Config\.sh=\w{6} Demo_CPU partial=0/2\n"])
@@ -198,6 +232,15 @@ def run_suite(pkg, work):
              "B.rebuild_symbols(c); r = sorted(c.execute('SELECT usr, file, line, is_def FROM symbols')); print(r); "
              "assert r == [('u1','inc/f.h',4,0), ('u2','g.cc',7,1)]")
     check("symbol_choice", sh([sys.executable, "-c", probe], cwd=work, env=env), 0)
+    check("b_strip_build", cg("build", "-p", "b_strip"), 0, [r"BUILD OK"])
+    check("diff_prefix", cg("diff", "-p", "a", "b_strip", "--list", "--only", r"^\.cc$"), 0,
+          [r"keeps 2 entries", r"by qualified name"])
+    probe = ("import cograph.tree as T; h = T._lang('x.cc', 'hipcc', {'rocm_path': '/opt/rocm'}, ['hipcc', '-c', 'x.cc']); "
+             "c = T._lang('x.cc', 'amdclang++', {}, ['amdclang++', '-c', 'x.cc']); "
+             "x = T._lang('x.cc', 'amdclang++', {}, ['amdclang++', '-x', 'hip', '-c', 'x.cc']); print(h, c, x); "
+             "assert '--rocm-path=/opt/rocm' in h and '-D__HIP_PLATFORM_AMD__=1' in h and '-nogpuinc' not in h; "
+             "assert c == ['-x', 'c++'] and x[:2] == ['-x', 'hip']")
+    check("hip_host_args", sh([sys.executable, "-c", probe], cwd=work, env=env), 0)
     check("diff_grouped", cg("diff", "-p", "a", "b"), 0, [r"fn\s+B only\s+\./\s+1\n"])
     check("diff_only", cg("diff", "-p", "a", "b", "--list", "--only", "extra"), 0,
           [r"--only 'extra' keeps 2 entries", r"fn\s+B only\s+extra_write"])

@@ -58,6 +58,17 @@ A minimal Slurm job:
   wrapper) cograph passes `--gcc-install-dir` from `<compiler> -print-libgcc-file-name`, so libclang does not
   fall back to an older system GCC (symptom: C++20 names such as `std::type_identity` unknown). Needs
   libclang >= 16; `"gcc_install_dir": false` in the profile turns it off.
+- **Refresh cost.** The make dry run is cached under a key over the commit's non-code files (Makefiles,
+  scripts, Configs), the list of code files, the copied files, the profile's build keys and the environment
+  without per-job variables; editing a `.cc` or header reuses it. Files the Makefile generates while it is
+  parsed must be present unchanged, else the dry run is repeated. A refresh of the same commit with the same
+  compile lines keeps the database untouched. A new commit's snapshot is made from the profile's previous one
+  by applying the commit diff. The BUILD line prints the time of each phase.
+- **HIP.** TUs compiled by hipcc are parsed host-side as HIP with the HIP headers visible and
+  `__HIP_PLATFORM_AMD__` defined; set `rocm_path` (or `ROCM_PATH`). `extra_args_by_compiler`
+  (`{"hipcc": [...]}`) adds flags to one compiler's TUs only.
+- **diff** compares qualified names (functions, field writers, calls); file paths are context only, shown
+  relative to each side's source root (`path_prefix`, default the profile's `make_dir`).
 - **An edge** is one (caller or accessor, target, role, file, line). A header line included by several
   translation units counts once.
 
