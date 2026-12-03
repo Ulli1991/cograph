@@ -87,6 +87,8 @@ def main(argv=None):
     q("stats", "edge counts, partial and not-indexed TUs")
     d = q("diff", "functions and field writers present in only one of two databases", "other")
     d.add_argument("--what", choices=("all", "functions", "writers", "calls"), default="all")
+    d.add_argument("--only", help="keep entries whose name or file matches this regex")
+    d.add_argument("--list", action="store_true", help="list entries instead of counts per directory")
     q("q", "several queries in one call: cograph q -p PROF \"callers X\" \"fields Y --writes-only\"", ("items", "+"))
     sub.add_parser("agent-help", help="usage card for agent briefs")
 
@@ -109,7 +111,7 @@ def main(argv=None):
         other = _ctx(args.other, args)
         c.header()
         other.header()
-        Q.cmd_diff(c, other, args.what)
+        Q.cmd_diff(c, other, args.what, args.only, args.list)
         return
     c.header()
     if args.cmd != "q":

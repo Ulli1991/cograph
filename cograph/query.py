@@ -5,6 +5,7 @@ partial or not indexed, because absence of an edge is not proof of absence in th
 """
 import collections
 import json
+import re
 import os
 import sqlite3
 import subprocess
@@ -276,7 +277,7 @@ def cmd_outline(c, path):
 
 
 def cmd_stats(c):
-    roles = c.conn.execute("SELECT role, COUNT(*) FROM edges GROUP BY role ORDER BY role").fetchall()
+    roles = c.conn.execute("SELECT role, COUNT(*) FROM (SELECT DISTINCT src, dst, role, file, line FROM edges) GROUP BY role ORDER BY role").fetchall()
     nsym = c.conn.execute("SELECT COUNT(*) FROM symbols WHERE file != ''").fetchone()[0]
     c.verdict("symbols=%d edges: %s" % (nsym, " ".join("%s=%d" % r for r in roles)))
     for tu, ne, msg in c.conn.execute("SELECT tu, n_errors, first_err FROM tus WHERE n_errors > 0 ORDER BY n_errors DESC"):
@@ -299,7 +300,7 @@ def _sets(conn):
     return fns, writers, calls
 
 
-def cmd_diff(ca, cb, what):
+def cmd_diff(ca, cb, what, only=None, listing=False):
     """Same extraction applied to both databases (one function, so the comparison is symmetric)."""
     fa, wa, xa = _sets(ca.conn)
     fb, wb, xb = _sets(cb.conn)
@@ -321,6 +322,15 @@ def cmd_diff(ca, cb, what):
                    tag_a, tag_b, len(set(fa) - set(fb)), len(set(fb) - set(fa)),
                    len(set(wa) - set(wb)), len(set(wb) - set(wa)), len(set(xa) - set(xb)), len(set(xb) - set(xa)),
                    len(ca.partial), len(cb.partial)))
-    for kind, side, q, (f, ln) in out:
-        ca.hit("  %-5s %s  %s  %s:%d" % (kind, side, q, f, ln), kind=kind, side=side, item=q, file=f, line=ln)
+    if only:
+        rx = re.compile(only)
+        out = [o for o in out if rx.search(o[2]) or rx.search(o[3][0] or "")]
+        ca.verdict("  --only %r keeps %d entries" % (only, len(out)))
+    if listing:
+        for kind, side, q, (f, ln) in out:
+            ca.hit("  %-5s %s  %s  %s:%d" % (kind, side, q, f, ln), kind=kind, side=side, item=q, file=f, line=ln)
+    else:
+        groups = collections.Counter((k, s, os.path.dirname(f) or ".") for k, s, q, (f, ln) in out)
+        for (k, s, d), n in sorted(groups.items(), key=lambda kv: (-kv[1], kv[0])):
+            ca.hit("  %-5s %s  %-40s %d" % (k, s, d + "/", n), kind=k, side=s, dir=d, count=n)
     ca.done()

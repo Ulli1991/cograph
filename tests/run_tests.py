@@ -28,6 +28,7 @@ MUTATIONS = [
      ('        cmd.append("%s=%s" % (prof["systype_var"], prof["systype"]))\n', "if False:"), "build_a"),
     ("cograph/tree.py", "if rc2 == 0 and _signature(out2) == _signature(out):", "if False:", "systype_no_block"),
     ("cograph/query.py", 'partial=%d/%d%s"', '%d/%d%s"', "short_header"),
+    ("cograph/tree.py", 'env = {prof["systype_var"]: None}', "env = {}", "shell_systype_ignored"),
     ("cograph/tree.py", "if prof[\"systype\"] not in texts:", "if False:", "bad_systype"),
     ("cograph/query.py", "if len(by_q) > 1:", "if False:", "ambiguous"),
     ("cograph/query.py", "return \"absence is not proof", "return \"(", "absence"),
@@ -61,6 +62,7 @@ def setup(work):
         "badsys": dict(base, systype="Nope_CPU"),
         "noblock": dict(base, systype="Demo_ARM"),
         "inherit_b": {"base": "a", "copy_in": {"tree:Config_b.sh": "Config.sh"}},
+        "nosys": dict(base, systype=None),
         "gpu": dict(base, systype="Demo_GPU"),
         "strict": dict(base, local_build_ok=False),
         "badmake": dict(base, make_args=["no_such_target"]),
@@ -133,7 +135,18 @@ def run_suite(pkg, work):
     results["batch"] = (ok, "" if ok else "exit %d\n%s" % (code, out[-1500:]))
     check("agent_help", cg("agent-help"), 0, [r"Absence is not proof"])
     check("inherit", cg("build", "-p", "inherit_b"), 0, [r"TUs=3"])
-    check("diff", cg("diff", "-p", "a", "b"), 0,
+    code, out = sh([sys.executable, "-m", "cograph", "build", "-p", "nosys"], cwd=work,
+                   env=dict(env, SYSTYPE="Demo_GPU"))
+    try:
+        cc = open(os.path.join(work, "db", "nosys.sqlite.compile_commands.json")).read()
+        ok = code == 0 and "DEMO_CPU" in cc and "cuda" not in cc
+    except OSError as exc:
+        ok, out = False, "%s\n%s" % (exc, out)
+    results["shell_systype_ignored"] = (ok, "" if ok else out[-1500:])
+    check("diff_grouped", cg("diff", "-p", "a", "b"), 0, [r"fn\s+B only\s+\./\s+1\n"])
+    check("diff_only", cg("diff", "-p", "a", "b", "--list", "--only", "extra"), 0,
+          [r"--only 'extra' keeps 2 entries", r"fn\s+B only\s+extra_write"])
+    check("diff", cg("diff", "-p", "a", "b", "--list"), 0,
           [r"functions A-only 0 B-only 1", r"calls A-only 0 B-only 0", r"fn\s+B only\s+extra_write\s+extra\.cc:2",
            r"write B only\s+Particle::energy <- extra_write"])
     check("bad_systype", cg("build", "-p", "badsys"), 2, [r"appears in no Makefile"])

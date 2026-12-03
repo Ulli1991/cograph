@@ -12,8 +12,11 @@ def clean_env(extra=None):
     """Environment for every subprocess cograph starts: model keys removed, graphify forced offline."""
     env = {k: v for k, v in os.environ.items() if k in _KEEP or not _KEY_RE.search(k)}
     env["GRAPHIFY_BACKEND"] = "none"
-    if extra:
-        env.update(extra)
+    for k, v in (extra or {}).items():
+        if v is None:
+            env.pop(k, None)
+        else:
+            env[k] = v
     return env
 
 

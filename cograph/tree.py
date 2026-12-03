@@ -168,7 +168,7 @@ def make_dryrun(prof, tree):
     """Compile entries [(rel_tu, front_end_args, status)] from the project's own Makefile."""
     mdir = os.path.join(tree, prof["make_dir"])
     cmd = ["make", "-n", "-B"] + list(prof["make_args"])
-    env = {}
+    env = {prof["systype_var"]: None}  # never a systype from the caller's shell: the profile decides
     if prof.get("systype"):
         if prof["systype_check"]:
             texts = ""

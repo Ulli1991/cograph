@@ -174,7 +174,7 @@ def build(prof, ref, jobs=None, full=False):
     conn.execute("PRAGMA journal_mode=DELETE")
     n = dict(tus=conn.execute("SELECT COUNT(*) FROM tus WHERE status='ok'").fetchone()[0],
              partial=conn.execute("SELECT COUNT(*) FROM tus WHERE n_errors>0").fetchone()[0],
-             skipped=len(skipped), edges=conn.execute("SELECT COUNT(*) FROM edges").fetchone()[0],
+             skipped=len(skipped), edges=conn.execute("SELECT COUNT(*) FROM %s" % "(SELECT DISTINCT src, dst, role, file, line FROM edges)").fetchone()[0],
              symbols=conn.execute("SELECT COUNT(*) FROM symbols WHERE file!=''").fetchone()[0])
     worst = conn.execute("SELECT tu, n_errors, first_err FROM tus WHERE n_errors>0 "
                          "ORDER BY n_fatal DESC, n_errors DESC LIMIT 5").fetchall()

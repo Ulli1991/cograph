@@ -46,6 +46,17 @@ A minimal Slurm job:
     module load clang
     python3 -m cograph refresh -p mycode_cpu -j 8
 
+## Notes
+
+- **The snapshot is the committed state.** Uncommitted local files are not in it. On cluster checkouts the
+  systype block (or a local `Makefile.systype`) is often deliberately uncommitted: bring every such file in
+  with `copy_in` (`{"/path/to/local/file": "tree/relative/destination"}`), or the systype check fails.
+- **The systype is passed in make's environment**, never on the make command line (a command-line variable
+  overrides the Makefile's own assignments, e.g. one that adds quotes). A profile without a systype removes
+  any systype variable from the environment, so the caller's shell cannot change the graph.
+- **An edge** is one (caller or accessor, target, role, file, line). A header line included by several
+  translation units counts once.
+
 ## Limits (v0.1)
 
 - Units compiled by device compiler wrappers (hipcc, nvcc) are listed as not indexed; index the CPU
