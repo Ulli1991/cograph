@@ -35,6 +35,7 @@ MUTATIONS = [
     ("cograph/tree.py", 'if a in ("-Xpreprocessor", "-Xclang") and i + 1 < len(args):', "if False:", "xpreprocessor_openmp"),
     ("cograph/tree.py", 'return ["--gcc-install-dir=" + d] if d else []', "return []", "gcc_install_dir"),
     ("cograph/build.py", 'and st.get("compile_key") == key and', 'and False and', "refresh_noop"),
+    ("cograph/build.py", 'and st.get("indexer") == indexer_hash()):', "):", "indexer_change_rebuilds"),
     ("cograph/tree.py", "(path if path.endswith(CODE_EXT) else line)", "line", "header_refresh"),
     ("cograph/tree.py", "(path if path.endswith(CODE_EXT) else line)", "path", "makefile_change"),
     ("cograph/tree.py", "if not os.path.isfile(p) or sha1_file(p) != sha:", "if False:", "fresh_tree_regenerates"),
@@ -44,8 +45,7 @@ MUTATIONS = [
     ("cograph/tree.py", '"-nogpulib", "-D__HIP_PLATFORM_AMD__=1"]', '"-nogpulib", "-nogpuinc"]', "hip_host_args"),
     ("cograph/tree.py", "    except OSError as exc:\n        die(\"cannot run", "    except ValueError as exc:\n        die(\"cannot run",
      "missing_program"),
-    ("cograph/build.py", "ORDER BY t2.is_def DESC, t2.file != '' DESC, t2.file, t2.line LIMIT 1",
-     "ORDER BY t2.is_def DESC, t2.file, t2.line LIMIT 1", "symbol_choice"),
+    ("cograph/build.py", 'k = (-row[6], row[4] == "", row[4], row[5])', "k = (-row[6], row[4], row[5])", "symbol_choice"),
     ("cograph/tree.py", "if prof[\"systype\"] not in texts:", "if False:", "bad_systype"),
     ("cograph/query.py", "if len(by_q) > 1:", "if False:", "ambiguous"),
     ("cograph/query.py", "return \"absence is not proof", "return \"(", "absence"),
@@ -178,6 +178,15 @@ def run_suite(pkg, work):
     sh(["git", "commit", "-qam", "touch main.cc again"], cwd=repo, env=genv)
     check("fresh_tree_regenerates", cg("refresh", "-p", "a"), 0,
           [r"BUILD OK", r"partial=0", r"snapshot [\d.]+s full", r"compile lines [\d.]+s dry run"])
+    # same environment in both runs (the package path is part of it); only the indexer code differs
+    pkg2 = os.path.join(work, "pkg2")
+    shutil.copytree(os.path.join(pkg, "cograph"), os.path.join(pkg2, "cograph"))
+    env2 = dict(env, PYTHONPATH=pkg2)
+    sh([sys.executable, "-m", "cograph", "refresh", "-p", "a"], cwd=work, env=env2)
+    with open(os.path.join(pkg2, "cograph", "clangidx.py"), "a") as fh:
+        fh.write("# changed indexer\n")
+    check("indexer_change_rebuilds", sh([sys.executable, "-m", "cograph", "refresh", "-p", "a"], cwd=work, env=env2),
+          0, [r"BUILD OK", r"compile lines [\d.]+s cached"], [r"UNCHANGED"])
     check("build_b", cg("build", "-p", "b"), 0, [r"TUs=3"])
     check("find_kind", cg("find", "-p", "a", "run", "--kind", "fn"), 0, [r"find 'run': 2 symbols"])
     check("short_header", cg("callers", "-p", "a", "kernel"), 0, [r"^# repo@\w{12} Config\.sh=\w{6} Demo_CPU partial=0/2\n"])

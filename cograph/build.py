@@ -50,6 +50,15 @@ def _args_hash(args, tree):
     return hashlib.sha1("\x00".join(norm).encode("utf-8")).hexdigest()[:16]
 
 
+def indexer_hash():
+    """The code that decides what the database contains (indexer, build, compile-line extraction)."""
+    h = hashlib.sha1()
+    here = os.path.dirname(os.path.abspath(__file__))
+    for f in ("clangidx.py", "build.py", "tree.py"):
+        h.update(sha1_file(os.path.join(here, f)).encode())
+    return h.hexdigest()
+
+
 def _read_meta(path):
     try:
         c = sqlite3.connect("file:%s?mode=ro" % path, uri=True)
@@ -61,12 +70,16 @@ def _read_meta(path):
 
 
 def rebuild_symbols(conn):
-    """One row per USR (no window functions, so SQLite < 3.25 gives the same answer)."""
+    """One row per USR: a definition first, then a real location, then the smallest file and line.
+    One pass in Python (same answer on every SQLite version; a per-row subquery is quadratic in practice)."""
     conn.execute("DELETE FROM symbols")
-    conn.execute("""INSERT INTO symbols
-        SELECT t.usr, t.name, t.qname, t.kind, t.file, t.line, t.is_def FROM tu_symbols t
-        WHERE t.rowid = (SELECT t2.rowid FROM tu_symbols t2 WHERE t2.usr = t.usr
-                         ORDER BY t2.is_def DESC, t2.file != '' DESC, t2.file, t2.line LIMIT 1)""")
+    best = {}
+    for row in conn.execute("SELECT usr, name, qname, kind, file, line, is_def FROM tu_symbols"):
+        k = (-row[6], row[4] == "", row[4], row[5])
+        cur = best.get(row[0])
+        if cur is None or k < cur[0]:
+            best[row[0]] = (k, row)
+    conn.executemany("INSERT INTO symbols VALUES (?,?,?,?,?,?,?)", [v[1] for v in best.values()])
 
 
 def build(prof, ref, jobs=None, full=False):
@@ -98,9 +111,10 @@ def build(prof, ref, jobs=None, full=False):
     if key and not full and os.path.isfile(final):
         st = _read_meta(final)
         if (st.get("status") == "complete" and st.get("profile") == prof["name"] and st.get("hash") == full_hash
-                and st.get("compile_key") == key and st.get("track", "") == (prof.get("track") or "")):
+                and st.get("compile_key") == key and st.get("track", "") == (prof.get("track") or "")
+                and st.get("indexer") == indexer_hash()):
             lock.close()
-            print("BUILD UNCHANGED: %s@%s re-indexed=0 (same commit, copied files and compile lines; database kept) "
+            print("BUILD UNCHANGED: %s@%s re-indexed=0 (same commit, copied files, compile lines and indexer; database kept) "
                   "%.1fs [snapshot %.1fs %s; compile lines %.1fs %s]" % (
                       st.get("repo_name"), full_hash[:12], time.time() - t0, t_snap - t0, snap_mode,
                       t_lines - t_snap, lines_mode))
@@ -196,14 +210,16 @@ def build(prof, ref, jobs=None, full=False):
         full_p = os.path.join(tree, p)
         if os.path.isfile(full_p):
             conn.execute("INSERT INTO files VALUES (?,?)", (p, new_hash_cache.get(p) or sha1_file(full_p)))
+    t_sym = time.time()
     rebuild_symbols(conn)
+    t_sym = time.time() - t_sym
 
     meta = {
         "status": "complete", "profile": prof["name"], "repo_name": os.path.basename(prof["repo"]),
         "ref": ref, "track": prof.get("track") or "", "hash": full_hash, "built_at": datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%MZ"),
         "systype": prof.get("systype") or "", "copied": ";".join("%s=%s" % (k, v[:12]) for k, v in sorted(copied.items())),
         "libclang": clang_version(libclang), "cograph": __version__, "repo_path": prof["repo"],
-        "extra_args": " ".join(prof.get("extra_args") or []), "compile_key": key,
+        "extra_args": " ".join(prof.get("extra_args") or []), "compile_key": key, "indexer": indexer_hash(),
         "path_prefix": prof.get("path_prefix") if prof.get("path_prefix") is not None else (
             "" if prof["make_dir"].strip("./") == "" else prof["make_dir"].strip("/") + "/"),
     }
@@ -228,10 +244,10 @@ def build(prof, ref, jobs=None, full=False):
     lock.close()
     t_end = time.time()
     print("BUILD %s: %s@%s TUs=%d re-indexed=%d partial=%d skipped=%d symbols=%d edges=%d %.1fs "
-          "[snapshot %.1fs %s; compile lines %.1fs %s; index %.1fs; write %.1fs]" % (
+          "[snapshot %.1fs %s; compile lines %.1fs %s; index %.1fs; write %.1fs (symbols %.1fs)]" % (
               "OK" if not n["partial"] else "PARTIAL", meta["repo_name"], full_hash[:12], n["tus"], len(tasks),
               n["partial"], n["skipped"], n["symbols"], n["edges"], t_end - t0, t_snap - t0, snap_mode,
-              t_lines - t_snap, lines_mode, t_index - t_lines, t_end - t_index))
+              t_lines - t_snap, lines_mode, t_index - t_lines, t_end - t_index, t_sym))
     for tu, ne, first in worst:
         print("  partial %s (%d errors): %s" % (tu, ne, first))
     return 0
