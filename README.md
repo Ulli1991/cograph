@@ -36,7 +36,7 @@ Python 3.6+, standard library only. Needs libclang (any recent LLVM; `module loa
        python3 -m cograph fields  -p mycode_cpu MyStruct::some_field --writes-only
 
 Other queries: `callees`, `path SRC DST` (call edges only), `explain`, `find`, `outline FILE`, `stats`,
-`diff OTHER` (functions and field writers present in only one of two databases). All take `--max N` and
+`diff OTHER` (functions and field writers present in only one of two databases). All take `--max N` (default 20; `diff --list` prints all) and
 `--json FILE` (full result as JSON).
 
 A minimal Slurm job:

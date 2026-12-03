@@ -20,6 +20,9 @@ FIXTURE = os.path.join(HERE, "fixtures", "mini")
 
 # (file, old, new, check that must FAIL); old/new may be tuples for several edits in one file
 MUTATIONS = [
+    ("cograph/cli.py", 'args.max = 10 ** 9 if getattr(args, "list", False) else 20', "args.max = 20", "diff_list_all"),
+    ("cograph/cli.py", '"-p", args.target, "--max", str(args.max)] + toks[1:] +',
+     '"-p", args.target] + toks[1:] + ["--max", str(args.max)] +', "batch_item_max"),
     ("cograph/clangidx.py", ("        if parent:\n", "for _ in range(12):"),
      ("        if False:\n", "for _ in range(0):"), "lambda_caller"),
     ("cograph/clangidx.py", "if bits & ROLE_WRITE:", "if False:", "field_writer"),
@@ -256,6 +259,15 @@ def run_suite(pkg, work):
     check("diff", cg("diff", "-p", "a", "b", "--list"), 0,
           [r"functions A-only 0 B-only 1", r"calls A-only 0 B-only 0", r"fn\s+B only\s+extra_write\s+extra\.cc:2",
            r"write B only\s+Particle::energy <- extra_write"])
+    probe = ("import cograph.cli as C, cograph.query as Q; seen = []; "
+             "Q.cmd_diff = lambda ca, cb, *a: seen.append(ca.maxn); "
+             "C.main(['diff', '-p', 'a', 'b', '--list']); C.main(['diff', '-p', 'a', 'b']); print(seen); "
+             "assert seen[0] >= 10 ** 6 and seen[1] == 20")
+    check("diff_list_all", sh([sys.executable, "-c", probe], cwd=work, env=env), 0)
+    probe = ("import cograph.cli as C; seen = []; C._dispatch = lambda Q, c, a: seen.append(c.maxn)\n"
+             "try:\n    C.main(['q', '-p', 'a', '--max', '7', 'find energy --max 3', 'find energy'])\n"
+             "except SystemExit:\n    pass\nprint(seen); assert seen == [3, 7]")
+    check("batch_item_max", sh([sys.executable, "-c", probe], cwd=work, env=env), 0)
     check("bad_systype", cg("build", "-p", "badsys"), 2, [r"appears in no Makefile"])
     check("systype_no_block", cg("build", "-p", "noblock"), 2, [r"no systype block matched"])
     check("device_host", cg("build", "-p", "gpu"), 0, [r"TUs=2 re-indexed=2", r"skipped=0"])

@@ -67,7 +67,7 @@ def main(argv=None):
                 p.add_argument(a[0], nargs=a[1])
             else:
                 p.add_argument(a)
-        p.add_argument("--max", type=int, default=20, help="hits printed (all go to --json)")
+        p.add_argument("--max", type=int, default=None, help="hits printed (default 20, diff --list: all; all go to --json)")
         p.add_argument("--json", action="store_true", help="print the full result as JSON instead of text")
         p.add_argument("--json-out", help="also write the full result as JSON to this file")
         p.add_argument("--meta", action="store_true", help="full header (build time, libclang, not-indexed count)")
@@ -93,6 +93,8 @@ def main(argv=None):
     sub.add_parser("agent-help", help="usage card for agent briefs")
 
     args = ap.parse_args(argv)
+    if getattr(args, "max", 0) is None:
+        args.max = 10 ** 9 if getattr(args, "list", False) else 20
     if not args.cmd:
         ap.print_help()
         sys.exit(2)
@@ -125,8 +127,8 @@ def main(argv=None):
             print("> %s\nskipped: not a single query" % item)
             continue
         try:
-            sub_args = ap.parse_args([toks[0], "-p", args.target] + toks[1:] +
-                                     (["--json"] if args.json else []) + ["--max", str(args.max)])
+            sub_args = ap.parse_args([toks[0], "-p", args.target, "--max", str(args.max)] + toks[1:] +
+                                     (["--json"] if args.json else []))
         except SystemExit as exc:
             worst = max(worst, exc.code or 0)
             continue
