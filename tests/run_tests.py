@@ -49,6 +49,7 @@ def setup(work):
         sh(c, cwd=repo, env=genv)
     base = {"repo": repo, "db_dir": os.path.join(work, "db"), "stage_dir": os.path.join(work, "stage"),
             "ref": "HEAD", "local_build_ok": True, "systype": "Demo_CPU", "jobs": 2,
+            "index_prefixes": ["include/", "main.cc", "physics.cc", "extra.cc"],
             "copy_in": {"tree:Config.sh": "Config.sh"}}
     profiles = {
         "a": dict(base),
@@ -91,6 +92,12 @@ def run_suite(pkg, work):
     check("path", cg("path", "-p", "a", "main", "drift"), 0, [r"2 call hops", r"main -> run", r"run -> drift"])
     check("dynamic", cg("callers", "-p", "a", "Base::step"), 0, [r"<- run\s+main\.cc:4 \(dynamic\)"])
     check("outline_inactive", cg("outline", "-p", "a", "extra.cc"), 0, [r"no symbols"])
+    check("inactive_in_source", cg("callers", "-p", "a", "extra_write"), 4,
+          [r"'extra_write' occurs 1 times in the source at \w+ \(first extra\.cc:2\)"])
+    check("not_in_source", cg("callers", "-p", "a", "no_such_function"), 4, [r"does not occur in the source"])
+    # KNOWN GAP (v0.2 LAUNCH edges): the functor's operator() is called inside a library template outside the
+    # indexed tree, so reset -> ZeroVel::operator() is missing. Expected to FAIL until LAUNCH edges exist.
+    check("gap_functor_launch", cg("callees", "-p", "a", "reset", "--depth", "2"), 0, [r"ZeroVel"])
     code, out = cg("callers", "-p", "a", "kernel", "--json")
     try:
         j = json.loads(out)
@@ -133,6 +140,7 @@ def main():
     args = ap.parse_args()
     work = os.path.abspath(args.work)
     res = run_suite(PKG_ROOT, os.path.join(work, "real"))
+    gaps = {k: res.pop(k) for k in list(res) if k.startswith("gap_")}
     bad = [k for k, (ok, _) in res.items() if not ok]
     for k, (ok, why) in res.items():
         print("%-20s %s" % (k, "PASS" if ok else "FAIL"))
@@ -164,9 +172,12 @@ def main():
         caught = not mres[must_fail][0]
         gate_ok &= caught
         print("MUTATION %d %-28s -> %-16s %s" % (i, old[:28], must_fail, "caught" if caught else "NOT CAUGHT"))
+    for k, (ok, why) in gaps.items():
+        print("%-20s %s" % (k, "GAP CLOSED: move it to the checks" if ok else "KNOWN GAP (fails as expected)"))
     verdict = not bad and gate_ok
-    print("VERDICT %s: %d/%d checks pass, mutation gate %s" % (
-        "PASS" if verdict else "FAIL", len(res) - len(bad), len(res), "ok" if gate_ok else "FAILED"))
+    print("VERDICT %s: %d/%d checks pass, mutation gate %s, known gaps open %d" % (
+        "PASS" if verdict else "FAIL", len(res) - len(bad), len(res), "ok" if gate_ok else "FAILED",
+        sum(1 for ok, _ in gaps.values() if not ok)))
     sys.exit(0 if verdict else 1)
 
 

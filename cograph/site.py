@@ -21,6 +21,7 @@ DEFAULTS = {
     "libclang": None,
     "compile_commands": None, # CMake projects: path to compile_commands.json instead of make
     "drop_flags": [],         # extra compiler flags to drop before parsing (regexes)
+    "extra_args": [],         # front-end flags added to every TU (include paths of libraries, OpenMP headers)
 }
 
 

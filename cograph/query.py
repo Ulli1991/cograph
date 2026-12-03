@@ -50,6 +50,22 @@ class Ctx(object):
         return "absence is not proof: %d of %d TUs parsed with errors, %d not indexed" % (
             len(self.partial), self.n_tus, self.n_skip)
 
+    def in_source(self, name):
+        """Does the identifier occur in the source at the database's commit? (git grep, read-only)"""
+        repo, h = self.repo or self.meta.get("repo_path"), self.meta.get("hash")
+        ident = name.split("::")[-1]
+        if not repo or not h or not ident.replace("_", "a").isalnum():
+            return "source not checked"
+        p = subprocess.Popen(["git", "-C", repo, "grep", "-n", "-w", "-I", "-e", ident, h, "--"],
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=clean_env(), universal_newlines=True)
+        lines = [l for l in p.communicate()[0].splitlines() if l]
+        if not lines:
+            return "%r does not occur in the source at %s" % (ident, h[:12])
+        first = lines[0].split(":", 3)
+        return ("%r occurs %d times in the source at %s (first %s:%s) but in no indexed symbol: inactive #ifdef "
+                "branch, file not compiled under this Config, or only in strings/comments" % (
+                    ident, len(lines), h[:12], first[1], first[2]))
+
     def verdict(self, text):
         if not self.json_stdout:
             print(text)
@@ -86,8 +102,8 @@ class Ctx(object):
             if rows:
                 break
         if not rows:
-            self.verdict("NOT FOUND: no %s named %r in the indexed TUs; %s" % (
-                "/".join(sorted(kinds)) if kinds else "symbol", name, self.absence()))
+            self.verdict("NOT FOUND: no %s named %r in the indexed TUs; %s; %s" % (
+                "/".join(sorted(kinds)) if kinds else "symbol", name, self.in_source(name), self.absence()))
             self.done()
             raise SystemExit(4)
         by_q = collections.OrderedDict()

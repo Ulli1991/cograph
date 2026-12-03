@@ -64,7 +64,7 @@ def build(prof, ref, jobs=None, full=False):
     copied = copy_in(prof, tree)
     entries = cmake_entries(prof, tree) if prof.get("compile_commands") else make_dryrun(prof, tree)
     libclang = find_libclang(prof)
-    extra = []
+    extra = list(prof.get("extra_args") or [])
     rdir = resource_dir(libclang)
     if rdir:
         extra += ["-resource-dir", rdir]
@@ -109,7 +109,7 @@ def build(prof, ref, jobs=None, full=False):
     active = {rel for rel, _, _ in entries}
     tasks, skipped = [], []
     for rel, args, status in entries:
-        ah = _args_hash(args + [status], tree)
+        ah = _args_hash(args + extra + [status], tree)
         if status != "ok":
             skipped.append((rel, ah, status))
             continue
@@ -166,7 +166,8 @@ def build(prof, ref, jobs=None, full=False):
         "status": "complete", "profile": prof["name"], "repo_name": os.path.basename(prof["repo"]),
         "ref": ref, "hash": full_hash, "built_at": datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%MZ"),
         "systype": prof.get("systype") or "", "copied": ";".join("%s=%s" % (k, v[:12]) for k, v in sorted(copied.items())),
-        "libclang": clang_version(libclang), "cograph": __version__,
+        "libclang": clang_version(libclang), "cograph": __version__, "repo_path": prof["repo"],
+        "extra_args": " ".join(prof.get("extra_args") or []),
     }
     conn.executemany("INSERT OR REPLACE INTO meta VALUES (?,?)", sorted(meta.items()))
     conn.commit()

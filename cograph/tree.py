@@ -142,7 +142,7 @@ def _compile_lines(text):
                 argv = shlex.split(part)
             except ValueError:
                 continue
-            if "-c" in argv and any(t.endswith(SRC_EXT) for t in argv):
+            if "-c" in argv:
                 yield argv
 
 
@@ -171,7 +171,13 @@ def make_dryrun(prof, tree):
     wrap_cache, entries, seen = {}, [], set()
     for argv in _compile_lines(out):
         comp = os.path.basename(argv[0])
-        src = [t for t in argv if t.endswith(SRC_EXT)][-1]
+        srcs = [t for t in argv if t.endswith(SRC_EXT)]
+        if not srcs:
+            obj = argv[argv.index("-o") + 1] if "-o" in argv[:-1] else "?"
+            entries.append(("<unrecognised source for %s>" % obj, [], "skipped: compile line without a recognised "
+                            "source extension (%s): %s" % (", ".join(SRC_EXT), " ".join(argv)[:200])))
+            continue
+        src = srcs[-1]
         path = os.path.realpath(os.path.join(mdir, src))
         if not path.startswith(tree + os.sep) or path in seen:
             continue

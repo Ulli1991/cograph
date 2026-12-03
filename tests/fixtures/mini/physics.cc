@@ -12,3 +12,6 @@ void drift(int n) {
 #endif
 }
 namespace legacy { void run() {} }
+#include "ext/launch.h"
+struct ZeroVel { void operator()(int i) const { P[i].vel = 0.0; } };
+void reset(int n) { launch(n, ZeroVel{}); }
