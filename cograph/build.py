@@ -18,7 +18,7 @@ from . import __version__
 from .clangidx import clang_version, find_libclang, index_tu, macos_sysroot, resource_dir, worker_init
 from .guard import die, require_build_host
 from .site import db_path
-from .tree import (cached_lines, cmake_entries, compile_key, copy_in, generated_files, make_dryrun, save_lines,
+from .tree import (cached_lines, cmake_entries, cmake_key, compile_key, copy_in, generated_files, make_dryrun, save_lines,
                    sha1_file, snapshot)
 
 SCHEMA = """
@@ -101,6 +101,7 @@ def build(prof, ref, jobs=None, full=False):
     key = ""
     if prof.get("compile_commands"):
         entries, lines_mode = cmake_entries(prof, tree), "compile_commands.json"
+        key = cmake_key(prof, entries, copied, libclang)
     else:
         key = compile_key(prof, full_hash, copied, libclang)
         entries, lines_mode = cached_lines(final + ".compile-lines.json", key, tree), "cached"

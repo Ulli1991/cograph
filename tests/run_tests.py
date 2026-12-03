@@ -20,6 +20,7 @@ FIXTURE = os.path.join(HERE, "fixtures", "mini")
 
 # (file, old, new, check that must FAIL); old/new may be tuples for several edits in one file
 MUTATIONS = [
+    ("cograph/build.py", "key = cmake_key(prof, entries, copied, libclang)", 'key = ""', "cmake_noop"),
     ("cograph/tree.py", 'if not src.startswith("tree:") and os.path.isfile(d) and sha1_file(d) != sha1_file(s):',
      "if False:", "copy_in_live_warns"),
     ("cograph/tree.py", 'if not src.startswith("tree:") and os.path.isfile(d) and sha1_file(d) != sha1_file(s):',
@@ -40,7 +41,7 @@ MUTATIONS = [
     ("cograph/tree.py", 'args = _retarget(_filter(argv[1:], cwd, drop_res), prof["repo"], tree)',
      'args = _filter(argv[1:], cwd, drop_res)', "cmake_snapshot_headers"),
     ("cograph/tree.py", 'if a in ("-Xpreprocessor", "-Xclang") and i + 1 < len(args):', "if False:", "xpreprocessor_openmp"),
-    ("cograph/tree.py", 'return ["--gcc-install-dir=" + d] if d else []', "return []", "gcc_install_dir"),
+    ("cograph/tree.py", 'return ["--gcc-install-dir=" + d] if d else []', "return []", "gcc_install_args"),
     ("cograph/build.py", 'and st.get("compile_key") == key and', 'and False and', "refresh_noop"),
     ("cograph/build.py", 'and st.get("indexer") == indexer_hash()):', "):", "indexer_change_rebuilds"),
     ("cograph/tree.py", "(path if path.endswith(CODE_EXT) else line)", "line", "header_refresh"),
@@ -231,6 +232,7 @@ def run_suite(pkg, work):
     except Exception as exc:
         ok, msg = False, repr(exc)
     results["cmake_snapshot_headers"] = (ok, "" if ok else msg)
+    check("cmake_noop", cg("build", "-p", "cmake"), 0, [r"BUILD UNCHANGED"])
     probe = ("import cograph.tree as T; "
              "a = T._filter(['-Xpreprocessor', '-fopenmp', '-O2', '-Xclang', '-mllvm'], '/', [], darwin=False); "
              "b = T._filter(['-fopenmp'], '/', [], darwin=True); c = T._filter(['-fopenmp'], '/', [], darwin=False); "
@@ -247,6 +249,11 @@ def run_suite(pkg, work):
         ok, msg = False, repr(exc)
     results["gcc_install_dir"] = (ok, "" if ok else msg)
     check("xpreprocessor_openmp", sh([sys.executable, "-c", probe], cwd=work, env=env), 0)
+    # platform-independent: a cached GCC directory must reach the arguments, and the profile key must turn it off
+    gprobe = ("import cograph.tree as T; T._GCC_DIRS['fake-g++'] = '/opt/gcc/lib/gcc/x86_64/13'; "
+             "a = T._toolchain({'gcc_install_dir': True}, 'fake-g++', 'g++'); b = T._toolchain({'gcc_install_dir': False}, 'fake-g++', 'g++'); "
+             "print(a, b); assert a == ['--gcc-install-dir=/opt/gcc/lib/gcc/x86_64/13'] and b == []")
+    check("gcc_install_args", sh([sys.executable, "-c", gprobe], cwd=work, env=env), 0)
     check("missing_program", sh([sys.executable, "-c", "import cograph.tree as T; T.run(['__cograph_no_such_program__'])"],
                                 cwd=work, env=env), 2, [r"cannot run __cograph_no_such_program__"], [r"Traceback"])
     probe = ("import sqlite3, cograph.build as B; c = sqlite3.connect(':memory:'); c.executescript(B.SCHEMA); "

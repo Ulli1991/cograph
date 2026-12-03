@@ -187,6 +187,19 @@ def compile_key(prof, full, copied, libclang):
     return h.hexdigest()
 
 
+def cmake_key(prof, entries, copied, libclang):
+    """No-op key for a compile_commands.json profile: the database's content, the entries derived from it, the copied
+    files, the profile's flag keys, libclang and this module."""
+    cc = os.path.expanduser(prof["compile_commands"])
+    cc = os.path.join(cc, "compile_commands.json") if os.path.isdir(cc) else cc
+    keys = {k: prof.get(k) for k in ("drop_flags", "gcc_install_dir", "rocm_path", "extra_args_by_compiler", "extra_args",
+                                     "index_prefixes")}
+    h = hashlib.sha1(b"cmake\n")
+    h.update(json.dumps([sha1_file(cc), entries, keys, sorted(copied.items()), libclang, sha1_file(__file__)],
+                        sort_keys=True).encode())
+    return h.hexdigest()
+
+
 def generated_files(prof, tree, full):
     """Files in the snapshot that are neither in the commit nor copied in: made while make parsed."""
     rc, out, _ = run(["git", "-C", prof["repo"], "ls-tree", "-r", "--name-only", "-z", full])
