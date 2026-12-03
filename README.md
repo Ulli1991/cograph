@@ -51,6 +51,10 @@ A minimal Slurm job:
 - **The snapshot is the committed state.** Uncommitted local files are not in it. On cluster checkouts the
   systype block (or a local `Makefile.systype`) is often deliberately uncommitted: bring every such file in
   with `copy_in` (`{"/path/to/local/file": "tree/relative/destination"}`), or the systype check fails.
+  A local file is written for the checkout it lives in: indexing a much older or newer ref with it can fail
+  (e.g. a Makefile naming sources that ref does not have) or describe another build. Take files that are
+  committed with `"tree:path"` (read from the indexed commit); cograph warns when a local file replaces a
+  committed one with different content.
 - **The systype is passed in make's environment**, never on the make command line (a command-line variable
   overrides the Makefile's own assignments, e.g. one that adds quotes). A profile without a systype removes
   any systype variable from the environment, so the caller's shell cannot change the graph.

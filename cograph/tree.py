@@ -153,6 +153,10 @@ def copy_in(prof, tree):
             die("copy_in source missing: %s" % src)
         d = os.path.join(tree, dst)
         os.makedirs(os.path.dirname(d) or tree, exist_ok=True)
+        if not src.startswith("tree:") and os.path.isfile(d) and sha1_file(d) != sha1_file(s):
+            sys.stderr.write("cograph: warning: copy_in replaces %s, committed at this ref, with %s; a file from outside "
+                             "the snapshot fits only refs near the one it was written for (use tree:%s to take it "
+                             "from the indexed commit)\n" % (dst, src, dst))
         if os.path.realpath(s) != os.path.realpath(d):
             shutil.copyfile(s, d)
         rec[dst] = sha1_file(d)

@@ -20,6 +20,10 @@ FIXTURE = os.path.join(HERE, "fixtures", "mini")
 
 # (file, old, new, check that must FAIL); old/new may be tuples for several edits in one file
 MUTATIONS = [
+    ("cograph/tree.py", 'if not src.startswith("tree:") and os.path.isfile(d) and sha1_file(d) != sha1_file(s):',
+     "if False:", "copy_in_live_warns"),
+    ("cograph/tree.py", 'if not src.startswith("tree:") and os.path.isfile(d) and sha1_file(d) != sha1_file(s):',
+     "if os.path.isfile(d) and sha1_file(d) != sha1_file(s):", "copy_in_tree_quiet"),
     ("cograph/cli.py", 'args.max = 10 ** 9 if getattr(args, "list", False) else 20', "args.max = 20", "diff_list_all"),
     ("cograph/cli.py", '"-p", args.target, "--max", str(args.max)] + toks[1:] +',
      '"-p", args.target] + toks[1:] + ["--max", str(args.max)] +', "batch_item_max"),
@@ -98,6 +102,11 @@ def setup(work):
                                                                  "-c", f, "-o", f + ".o"]} for f in ("main.cc", "physics.cc")], fh)
     profiles["cmake"] = dict(base, systype=None, compile_commands=cc_dir,
                              copy_in={os.path.join(cc_dir, "demo_config.h"): "demo_config.h"})
+    # a file from outside the snapshot replacing a committed one with other content
+    live_cfg = os.path.join(work, "live_Config.sh")
+    shutil.copyfile(os.path.join(repo, "Config_b.sh"), live_cfg)
+    profiles["live_cfg"] = dict(base, copy_in={live_cfg: "Config.sh"})
+    profiles["tree_cfg"] = dict(base, copy_in={"tree:Config_b.sh": "Config.sh"})  # built once, on a fresh snapshot
     cfg = os.path.join(work, "config.json")
     with open(cfg, "w") as fh:
         json.dump({"profiles": profiles}, fh, indent=1)
@@ -209,6 +218,9 @@ def run_suite(pkg, work):
         ok, out = False, "%s\n%s" % (exc, out)
     results["shell_systype_ignored"] = (ok, "" if ok else out[-1500:])
     check("cmake_build", cg("build", "-p", "cmake"), 0, [r"BUILD OK"])
+    check("copy_in_live_warns", cg("build", "-p", "live_cfg"), 0,
+          [r"warning: copy_in replaces Config\.sh, committed at this ref", r"BUILD OK"])
+    check("copy_in_tree_quiet", cg("build", "-p", "tree_cfg"), 0, [r"BUILD OK"], [r"warning: copy_in"])
     try:
         con = sqlite3.connect(os.path.join(work, "db", "cmake.sqlite"))
         deps = {r[0] for r in con.execute("SELECT path FROM tu_deps WHERE tu='physics.cc'")}
