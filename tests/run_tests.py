@@ -40,6 +40,7 @@ MUTATIONS = [
     ("cograph/tree.py", 'env = {prof["systype_var"]: None}', "env = {}", "shell_systype_ignored"),
     ("cograph/tree.py", 'args = _retarget(_filter(argv[1:], cwd, drop_res), prof["repo"], tree)',
      'args = _filter(argv[1:], cwd, drop_res)', "cmake_snapshot_headers"),
+    ("cograph/tree.py", "p = os.path.realpath(p)", "p = p", "cmake_symlinked_repo"),
     ("cograph/tree.py", 'if a in ("-Xpreprocessor", "-Xclang") and i + 1 < len(args):', "if False:", "xpreprocessor_openmp"),
     ("cograph/tree.py", 'return ["--gcc-install-dir=" + d] if d else []', "return []", "gcc_install_args"),
     ("cograph/build.py", 'and st.get("compile_key") == key and', 'and False and', "refresh_noop"),
@@ -103,6 +104,17 @@ def setup(work):
                                                                  "-c", f, "-o", f + ".o"]} for f in ("main.cc", "physics.cc")], fh)
     profiles["cmake"] = dict(base, systype=None, compile_commands=cc_dir,
                              copy_in={os.path.join(cc_dir, "demo_config.h"): "demo_config.h"})
+    # the same, with compile_commands.json reaching the checkout through a symlink (macOS /var -> /private/var, a
+    # symlinked $HOME on a cluster): the profile's repo is resolved, the compile lines are not
+    link = os.path.join(work, "repo_link")
+    os.symlink(repo, link)
+    cc_link = os.path.join(work, "cmake_link")
+    os.makedirs(cc_link)
+    with open(os.path.join(cc_link, "compile_commands.json"), "w") as fh:
+        json.dump([{"directory": link, "file": f, "arguments": ["c++", "-std=c++17", "-I" + os.path.join(link, "include"),
+                                                                 "-c", f, "-o", f + ".o"]} for f in ("main.cc", "physics.cc")], fh)
+    profiles["cmake_link"] = dict(base, systype=None, compile_commands=cc_link,
+                                  copy_in={os.path.join(cc_dir, "demo_config.h"): "demo_config.h"})
     # a file from outside the snapshot replacing a committed one with other content
     live_cfg = os.path.join(work, "live_Config.sh")
     shutil.copyfile(os.path.join(repo, "Config_b.sh"), live_cfg)
@@ -232,6 +244,18 @@ def run_suite(pkg, work):
     except Exception as exc:
         ok, msg = False, repr(exc)
     results["cmake_snapshot_headers"] = (ok, "" if ok else msg)
+    code, out = cg("build", "-p", "cmake_link")
+    try:
+        con = sqlite3.connect(os.path.join(work, "db", "cmake_link.sqlite"))
+        args = con.execute("SELECT args FROM tus WHERE tu='physics.cc'").fetchone()[0]
+        con.close()
+        link = os.path.join(work, "repo_link")
+        ok = (code == 0 and "BUILD OK" in out and "partial=0 " in out
+              and link + os.sep not in args and os.path.realpath(repo) + os.sep not in args)
+        msg = "%s\nargs %s" % (out[-1500:], args)
+    except Exception as exc:
+        ok, msg = False, "%r\n%s" % (exc, out[-1500:])
+    results["cmake_symlinked_repo"] = (ok, "" if ok else msg)
     check("cmake_noop", cg("build", "-p", "cmake"), 0, [r"BUILD UNCHANGED"])
     probe = ("import cograph.tree as T; "
              "a = T._filter(['-Xpreprocessor', '-fopenmp', '-O2', '-Xclang', '-mllvm'], '/', [], darwin=False); "

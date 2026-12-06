@@ -433,12 +433,16 @@ def make_dryrun(prof, tree):
 
 
 def _retarget(args, repo, tree):
-    """Paths into the live checkout point into the snapshot instead (headers must come from the indexed commit)."""
+    """Paths into the live checkout point into the snapshot instead (headers must come from the indexed commit).
+    repo is resolved (site.py); a compile line may reach it through a symlink (macOS /var, a symlinked $HOME), so an
+    absolute path is compared resolved."""
     repo, tree = repo.rstrip(os.sep), tree.rstrip(os.sep)
     out = []
     for a in args:
         for flag in ("", "-I", "-isystem", "-iquote", "-idirafter", "-include"):
             p = a[len(flag):]
+            if a.startswith(flag) and os.path.isabs(p):
+                p = os.path.realpath(p)
             if a.startswith(flag) and (p == repo or p.startswith(repo + os.sep)):
                 a = flag + tree + p[len(repo):]
                 break
